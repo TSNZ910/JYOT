@@ -16,7 +16,7 @@ const rtdb = firebase.database();
 
 // ================= GLOBAL VARIABLES =================
 var currentUserId = null;
-var familyCode = null;  // ⭐ NEW: Yeh sabse important variable hai
+var familyCode = null;
 var familyData = [];
 var sel = 0;
 var ub = [0.8, 0.8, 0.8, 0.8], ubs = [0.8, 0.8, 0.8, 0.8];
@@ -42,9 +42,7 @@ function say(s) { el("toast").textContent = s; setTimeout(() => { if(el("toast")
 function generateFamilyCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "JYOT-";
-  for (let i = 0; i < 6; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
+  for (let i = 0; i < 6; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
   return code;
 }
 
@@ -53,7 +51,6 @@ auth.signInAnonymously().then((userCredential) => {
   currentUserId = userCredential.user.uid;
   console.log("✅ Logged in:", currentUserId);
   
-  // Check if already joined a family
   const savedCode = localStorage.getItem("jyot_family_code_" + currentUserId);
   if (savedCode) {
     familyCode = savedCode;
@@ -63,7 +60,7 @@ auth.signInAnonymously().then((userCredential) => {
   }
 }).catch((error) => { 
   console.error("Auth Error:", error); 
-  alert("❌ Login failed: " + error.message + "\n\nFirebase Console mein 'Anonymous Authentication' enable karein!");
+  alert("❌ Login failed: " + error.message);
 });
 
 // ================= WELCOME SCREEN =================
@@ -81,10 +78,7 @@ function showWelcomeScreen() {
   
   el("btn-join-go").onclick = () => {
     const code = el("join-code").value.trim().toUpperCase();
-    if (!code || code.length < 6) {
-      alert("⚠️ Valid Family Code enter karein");
-      return;
-    }
+    if (!code || code.length < 6) { alert("⚠️ Valid Family Code enter karein"); return; }
     joinFamily(code);
   };
 }
@@ -94,17 +88,10 @@ async function joinFamily(code) {
   say("Checking family...");
   try {
     const famDoc = await db.collection("families").doc(code).get();
-    if (!famDoc.exists) {
-      alert("❌ Yeh Family Code exist nahi karta!\n\nSahi code enter karein.");
-      return;
-    }
+    if (!famDoc.exists) { alert("❌ Yeh Family Code exist nahi karta!"); return; }
     
-    // Verify members
     const famData = famDoc.data();
-    if (!famData.members || famData.members.length !== 4) {
-      alert("❌ Family data corrupt hai.");
-      return;
-    }
+    if (!famData.members || famData.members.length !== 4) { alert("❌ Family data corrupt hai."); return; }
     
     familyCode = code;
     familyData = famData.members;
@@ -112,103 +99,50 @@ async function joinFamily(code) {
     
     say("✅ Joined! Loading...");
     setTimeout(loadFamilyData, 800);
-  } catch (e) {
-    console.error(e);
-    alert("❌ Error: " + e.message);
-  }
+  } catch (e) { console.error(e); alert("❌ Error: " + e.message); }
 }
 
 // ================= SETUP SCREEN =================
 function showSetupScreen(mode) {
   el("setup-screen").style.display = "flex";
-  el("setup-subtitle").textContent = mode === "create" 
-    ? "Apne 4 family members ka naam aur gender set karein." 
-    : "Family join ho gayi! Apna role select karein.";
+  el("setup-subtitle").textContent = mode === "create" ? "Apne 4 family members ka naam aur gender set karein." : "Family join ho gayi! Apna role select karein.";
   
-  const defaults = [
-    { name: "Mom", gender: "female" },
-    { name: "Dad", gender: "male" },
-    { name: "Sister", gender: "female" },
-    { name: "Brother", gender: "male" }
-  ];
+  const defaults = [{ name: "Mom", gender: "female" }, { name: "Dad", gender: "male" }, { name: "Sister", gender: "female" }, { name: "Brother", gender: "male" }];
 
   let html = "";
   for (let i = 0; i < 4; i++) {
-    html += `
-      <div class="member-setup-card">
-        <h3>Person ${i + 1}</h3>
-        <div class="setup-row">
-          <label style="flex:2">Name<br><input type="text" id="s-name-${i}" value="${defaults[i].name}"></label>
-          <label style="flex:1">Gender<br>
-            <select id="s-gender-${i}">
-              <option value="female" ${defaults[i].gender==='female'?'selected':''}>Female</option>
-              <option value="male" ${defaults[i].gender==='male'?'selected':''}>Male</option>
-            </select>
-          </label>
-        </div>
-      </div>
-    `;
+    html += `<div class="member-setup-card"><h3>Person ${i + 1}</h3><div class="setup-row"><label style="flex:2">Name<br><input type="text" id="s-name-${i}" value="${defaults[i].name}"></label><label style="flex:1">Gender<br><select id="s-gender-${i}"><option value="female" ${defaults[i].gender==='female'?'selected':''}>Female</option><option value="male" ${defaults[i].gender==='male'?'selected':''}>Male</option></select></label></div></div>`;
   }
   el("members-setup").innerHTML = html;
 
   el("save-setup").onclick = async function() {
     if (!currentUserId) { alert("❌ Login nahi hua!"); return; }
-    
     say("Saving...");
     familyData = [];
     for (let i = 0; i < 4; i++) {
-      familyData.push({
-        name: el(`s-name-${i}`).value || `Person ${i+1}`,
-        gender: el(`s-gender-${i}`).value,
-        age: "adult",
-        photo: null
-      });
+      familyData.push({ name: el(`s-name-${i}`).value || `Person ${i+1}`, gender: el(`s-gender-${i}`).value, age: "adult", photo: null });
     }
     
     try {
-      // Generate family code
       familyCode = generateFamilyCode();
-      
-      // Save family document
       await db.collection("families").doc(familyCode).set({
-        members: familyData,
-        createdBy: currentUserId,
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        members: familyData, createdBy: currentUserId, createdAt: firebase.firestore.FieldValue.serverTimestamp(),
         state: { ub, ubs, wk, lastActive: Date.now() }
       });
-      
-      // Link this user to family
       await db.collection("families").doc(familyCode).collection("members").doc(currentUserId).set({
-        userId: currentUserId,
-        role: 0, // Creator is Person 1 (Mom)
-        joinedAt: firebase.firestore.FieldValue.serverTimestamp()
+        userId: currentUserId, role: 0, joinedAt: firebase.firestore.FieldValue.serverTimestamp()
       });
-      
       localStorage.setItem("jyot_family_code_" + currentUserId, familyCode);
       
-      // Show code screen
       el("setup-screen").style.display = "none";
       el("code-screen").style.display = "flex";
       el("display-code").textContent = familyCode;
       
       el("btn-copy-code").onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(familyCode);
-          say("✅ Code copied!");
-        } catch (e) {
-          alert("Code manually copy karein: " + familyCode);
-        }
+        try { await navigator.clipboard.writeText(familyCode); say("✅ Code copied!"); } catch (e) { alert("Code: " + familyCode); }
       };
-      
-      el("btn-goto-app").onclick = () => {
-        el("code-screen").style.display = "none";
-        showMainApp();
-      };
-      
-    } catch (e) {
-      console.error(e);
-      alert("❌ Save Error: " + e.message);
-    }
+      el("btn-goto-app").onclick = () => { el("code-screen").style.display = "none"; showMainApp(); };
+    } catch (e) { console.error(e); alert("❌ Save Error: " + e.message); }
   };
 }
 
@@ -216,35 +150,18 @@ function showSetupScreen(mode) {
 async function loadFamilyData() {
   try {
     const famDoc = await db.collection("families").doc(familyCode).get();
-    if (!famDoc.exists) {
-      localStorage.removeItem("jyot_family_code_" + currentUserId);
-      showWelcomeScreen();
-      return;
-    }
+    if (!famDoc.exists) { localStorage.removeItem("jyot_family_code_" + currentUserId); showWelcomeScreen(); return; }
     
     const data = famDoc.data();
     familyData = data.members;
+    if (data.state) { ub = data.state.ub || ub; ubs = data.state.ubs || ubs; wk = data.state.wk || wk; }
     
-    // Load state
-    if (data.state) {
-      ub = data.state.ub || ub;
-      ubs = data.state.ubs || ubs;
-      wk = data.state.wk || wk;
-    }
-    
-    // Find my role
     const membersSnap = await db.collection("families").doc(familyCode).collection("members").get();
     let myRole = 0;
-    membersSnap.forEach(doc => {
-      if (doc.id === currentUserId) myRole = doc.data().role || 0;
-    });
-    
+    membersSnap.forEach(doc => { if (doc.id === currentUserId) myRole = doc.data().role || 0; });
     sel = myRole;
     showMainApp();
-  } catch (e) {
-    console.error(e);
-    alert("❌ Load Error: " + e.message);
-  }
+  } catch (e) { console.error(e); alert("❌ Load Error: " + e.message); }
 }
 
 function showMainApp() {
@@ -253,6 +170,7 @@ function showMainApp() {
   el("code-screen").style.display = "none";
   el("main-app").style.display = "block";
   el("family-code-label").textContent = familyCode;
+  
   init3DApp();
   initChat();
   initStateSync();
@@ -260,42 +178,25 @@ function showMainApp() {
 }
 
 el("reset-setup").onclick = function() {
-  if(confirm("Reset family setup?")) { 
-    localStorage.removeItem("jyot_family_code_" + currentUserId); 
-    location.reload(); 
-  }
+  if(confirm("Reset family setup?")) { localStorage.removeItem("jyot_family_code_" + currentUserId); location.reload(); }
 };
 
 // ================= STATE SYNC =================
 function initStateSync() {
   const stateRef = db.collection("families").doc(familyCode);
-  
   stateRef.onSnapshot(doc => {
     if (doc.exists && !isLocalStateUpdate) {
       const data = doc.data();
-      if (data.state) {
-        ub = data.state.ub || ub;
-        ubs = data.state.ubs || ubs;
-        wk = data.state.wk || wk;
-        el("wk").value = wk[sel] || "07:00";
-        info();
-      }
+      if (data.state) { ub = data.state.ub || ub; ubs = data.state.ubs || ubs; wk = data.state.wk || wk; el("wk").value = wk[sel] || "07:00"; info(); }
     }
   });
 
-  // Auto-Wake
   setInterval(() => {
-    const now = new Date();
-    const currentTime = now.getHours() * 60 + now.getMinutes();
-    let changed = false;
+    const now = new Date(); const currentTime = now.getHours() * 60 + now.getMinutes(); let changed = false;
     for (let i = 0; i < 4; i++) {
       if (ub[i] === 0) {
-        const [h, m] = wk[i].split(':').map(Number);
-        const wakeTime = h * 60 + m;
-        if (currentTime >= wakeTime && currentTime < wakeTime + 60) {
-          ub[i] = ubs[i] || 0.8;
-          changed = true;
-        }
+        const [h, m] = wk[i].split(':').map(Number); const wakeTime = h * 60 + m;
+        if (currentTime >= wakeTime && currentTime < wakeTime + 60) { ub[i] = ubs[i] || 0.8; changed = true; }
       }
     }
     if (changed) updateState();
@@ -304,16 +205,16 @@ function initStateSync() {
 
 function updateState() {
   isLocalStateUpdate = true;
-  db.collection("families").doc(familyCode).update({
-    state: { ub, ubs, wk, lastActive: Date.now() }
-  }).then(() => {
-    setTimeout(() => isLocalStateUpdate = false, 1000);
-  });
+  db.collection("families").doc(familyCode).update({ state: { ub, ubs, wk, lastActive: Date.now() } })
+    .then(() => { setTimeout(() => isLocalStateUpdate = false, 1000); });
 }
 
 // ================= CHAT LOGIC =================
+function initChat() {
+  console.log("✅ Chat system initialized");
+}
+
 function getChatId() {
-  // Chat between me (sel) and target
   const pair = [sel, chatTarget].sort().join("_");
   return `chat_${pair}`;
 }
@@ -322,7 +223,7 @@ function openChat() {
   chatOpen = true;
   el("chat-backdrop").classList.add("on");
   el("chat-sheet").classList.add("on");
-  chatTarget = (sel === 0) ? 1 : 0; // Chat with other person
+  chatTarget = (sel === 0) ? 1 : 0; 
   el("chat-name").textContent = familyData[chatTarget].name;
   loadChatHistory();
 }
@@ -344,13 +245,10 @@ function loadChatHistory() {
     .collection("messages").orderBy("timestamp")
     .onSnapshot((snapshot) => {
       el("chat-messages").innerHTML = "";
-      if (snapshot.empty) {
-        el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Koi message nahi. Shuruat karein! 👋</div>';
-        return;
-      }
+      if (snapshot.empty) { el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Koi message nahi. Shuruat karein! 👋</div>'; return; }
       snapshot.forEach(doc => addMessageToUI(doc.data()));
       el("chat-messages").scrollTop = el("chat-messages").scrollHeight;
-    }, error => say("❌ Chat Error"));
+    }, error => { console.error("Chat Error:", error); say("❌ Chat Error"); });
 }
 
 function addMessageToUI(msg) {
@@ -367,21 +265,17 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
-  
   try {
-    await db.collection("families").doc(familyCode)
-      .collection("chats").doc(getChatId())
-      .collection("messages").add({
-        senderId: currentUserId,
-        senderRole: sel,
-        text: text,
-        timestamp: firebase.firestore.FieldValue.serverTimestamp()
-      });
-  } catch (err) { say("❌ Error: " + err.message); }
+    await db.collection("families").doc(familyCode).collection("chats").doc(getChatId()).collection("messages").add({
+      senderId: currentUserId, senderRole: sel, text: text, timestamp: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  } catch (err) { console.error(err); say("❌ Error: " + err.message); }
 }
 
 function quickSend(text) { el("chat-input").value = text; sendMessage(); }
-el("chat-input").addEventListener("keydown", function(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
+if(el("chat-input")) {
+  el("chat-input").addEventListener("keydown", function(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
+}
 
 // ================= PEERJS CALLS =================
 function initPeerJS() {
@@ -390,13 +284,7 @@ function initPeerJS() {
   
   peer.on('open', (id) => {
     console.log('My Peer ID:', id);
-    // Save peer ID to RTDB
-    rtdb.ref(`families/${familyCode}/peers/${sel}`).set({
-      peerId: id,
-      userId: currentUserId,
-      online: true,
-      lastSeen: firebase.database.ServerValue.TIMESTAMP
-    });
+    rtdb.ref(`families/${familyCode}/peers/${sel}`).set({ peerId: id, userId: currentUserId, online: true, lastSeen: firebase.database.ServerValue.TIMESTAMP });
   });
   
   peer.on('call', (call) => {
@@ -407,58 +295,31 @@ function initPeerJS() {
     el("incoming-call").style.display = "flex";
   });
   
-  peer.on('error', (err) => {
-    console.error("PeerJS Error:", err);
-    if (err.type === 'unavailable-id') {
-      say("⚠️ Doosra phone isi role se connected hai. Ek hi role ek hi phone.");
-    }
-  });
-  
-  // Cleanup on unload
-  window.addEventListener('beforeunload', () => {
-    rtdb.ref(`families/${familyCode}/peers/${sel}`).set({ online: false });
-  });
+  peer.on('error', (err) => { console.error("PeerJS Error:", err); });
+  window.addEventListener('beforeunload', () => { rtdb.ref(`families/${familyCode}/peers/${sel}`).set({ online: false }); });
 }
 
 async function openCall(type) {
   if (!peer || peer.destroyed) { say("⚠️ Call service not ready."); return; }
-  
   const targetPeerId = `jyot_${familyCode}_${chatTarget}`;
-  
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({
-      video: type === 'video',
-      audio: true
-    });
-    
+    localStream = await navigator.mediaDevices.getUserMedia({ video: type === 'video', audio: true });
     el("local-video").srcObject = localStream;
     el("local-video").style.display = type === 'video' ? 'block' : 'none';
     el("call-person-name").textContent = familyData[chatTarget].name;
     el("call-overlay").style.display = "flex";
     say("Calling " + familyData[chatTarget].name + "...");
     
-    currentCall = peer.call(targetPeerId, localStream, { 
-      metadata: { fromRole: sel, video: type === 'video' } 
-    });
-    
-    currentCall.on('stream', (remoteStream) => {
-      el("remote-video").srcObject = remoteStream;
-      startCallTimer();
-    });
-    
+    currentCall = peer.call(targetPeerId, localStream, { metadata: { fromRole: sel, video: type === 'video' } });
+    currentCall.on('stream', (remoteStream) => { el("remote-video").srcObject = remoteStream; startCallTimer(); });
     currentCall.on('close', () => endCall());
-    
-  } catch (err) {
-    console.error("Media Error:", err);
-    say("⚠️ Camera/Mic permission denied.");
-  }
+  } catch (err) { console.error("Media Error:", err); say("⚠️ Camera/Mic permission denied."); }
 }
 
 function acceptCall() {
   if (!incomingCallData) return;
   el("incoming-call").style.display = "none";
   el("call-overlay").style.display = "flex";
-  
   const meta = incomingCallData.metadata || {};
   el("call-person-name").textContent = familyData[meta.fromRole || 0]?.name || "Family";
   
@@ -466,61 +327,28 @@ function acceptCall() {
     localStream = stream;
     el("local-video").srcObject = stream;
     el("local-video").style.display = meta.video ? 'block' : 'none';
-    
     incomingCallData.answer(stream);
     currentCall = incomingCallData;
     incomingCallData = null;
-    
-    currentCall.on('stream', (remoteStream) => {
-      el("remote-video").srcObject = remoteStream;
-    });
+    currentCall.on('stream', (remoteStream) => { el("remote-video").srcObject = remoteStream; });
     currentCall.on('close', () => endCall());
     startCallTimer();
   });
 }
 
-function declineCall() {
-  if (incomingCallData) incomingCallData.close();
-  incomingCallData = null;
-  el("incoming-call").style.display = "none";
-}
+function declineCall() { if (incomingCallData) incomingCallData.close(); incomingCallData = null; el("incoming-call").style.display = "none"; }
 
 function endCall() {
   if (currentCall) currentCall.close();
   if (localStream) localStream.getTracks().forEach(t => t.stop());
   el("call-overlay").style.display = "none";
-  el("remote-video").srcObject = null;
-  el("local-video").srcObject = null;
-  clearInterval(callTimer);
-  callSeconds = 0;
-  el("call-timer").textContent = "00:00";
-  currentCall = null;
-  say("Call ended.");
+  el("remote-video").srcObject = null; el("local-video").srcObject = null;
+  clearInterval(callTimer); callSeconds = 0; el("call-timer").textContent = "00:00"; currentCall = null; say("Call ended.");
 }
 
-function toggleMic() {
-  if (localStream) {
-    const t = localStream.getAudioTracks()[0];
-    if (t) { t.enabled = !t.enabled; el("btn-mic").textContent = t.enabled ? "🎙️" : "🔇"; }
-  }
-}
-
-function toggleCam() {
-  if (localStream) {
-    const t = localStream.getVideoTracks()[0];
-    if (t) { t.enabled = !t.enabled; el("btn-cam").textContent = t.enabled ? "📹" : "🚫"; }
-  }
-}
-
-function startCallTimer() {
-  callSeconds = 0;
-  callTimer = setInterval(() => {
-    callSeconds++;
-    const m = Math.floor(callSeconds / 60).toString().padStart(2, '0');
-    const s = (callSeconds % 60).toString().padStart(2, '0');
-    el("call-timer").textContent = `${m}:${s}`;
-  }, 1000);
-}
+function toggleMic() { if (localStream) { const t = localStream.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; el("btn-mic").textContent = t.enabled ? "🎙️" : "🔇"; } } }
+function toggleCam() { if (localStream) { const t = localStream.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; el("btn-cam").textContent = t.enabled ? "📹" : "🚫"; } } }
+function startCallTimer() { callSeconds = 0; callTimer = setInterval(() => { callSeconds++; const m = Math.floor(callSeconds / 60).toString().padStart(2, '0'); const s = (callSeconds % 60).toString().padStart(2, '0'); el("call-timer").textContent = `${m}:${s}`; }, 1000); }
 
 // ================= 3D APP LOGIC =================
 function init3DApp() {
