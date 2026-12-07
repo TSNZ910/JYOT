@@ -4,33 +4,61 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Jyot 3D Home</title>
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=5">
 
-<!-- Firebase SDKs -->
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-database-compat.js"></script>
-<!-- PeerJS for Audio/Video Calls -->
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
 
-<!-- ================= SETUP SCREEN ================= -->
+<!-- ================= WELCOME SCREEN (Choose Create/Join) ================= -->
+<div id="welcome-screen" class="setup-screen" style="display:none;">
+  <div class="setup-card">
+    <h1>🪔 Jyot 3D</h1>
+    <p class="tag">Apne ghar ko ek dusre se jodein.</p>
+    
+    <button class="primary-btn" id="btn-create" style="margin-top:20px;">✨ Create New Family</button>
+    <p style="text-align:center;color:var(--sub);font-size:12px;margin:12px 0;">— ya —</p>
+    <button class="alt full-btn" id="btn-join">🔗 Join Existing Family</button>
+    
+    <div id="join-form" style="display:none;margin-top:16px;">
+      <label class="lbl">Family Code enter karein:</label>
+      <input id="join-code" type="text" placeholder="JYOT-XXXXXX" style="width:100%;padding:12px;border-radius:12px;border:1.5px solid var(--line);background:var(--bg);color:var(--text);font:inherit;text-transform:uppercase;letter-spacing:2px;">
+      <button class="primary-btn" id="btn-join-go" style="margin-top:10px;width:100%;">Join Family</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= SETUP SCREEN (Names & Gender) ================= -->
 <div id="setup-screen" class="setup-screen" style="display:none;">
   <div class="setup-card">
-    <h1>🪔 Jyot 3D Family Setup</h1>
-    <p class="tag">Apne 4 family members ka naam aur gender set karein.</p>
+    <h1>🪔 Family Setup</h1>
+    <p class="tag" id="setup-subtitle">Apne 4 family members ka naam aur gender set karein.</p>
     <div id="members-setup"></div>
     <button id="save-setup" class="primary-btn" style="margin-top:16px; width:100%;">✓ Done - Start App</button>
-    <p class="hint" style="margin-top:12px;">🔒 End-to-end encrypted. Aapki privacy hamari priority hai.</p>
+    <p class="hint" style="margin-top:12px;">🔒 End-to-end encrypted.</p>
+  </div>
+</div>
+
+<!-- ================= FAMILY CODE DISPLAY (After Create) ================= -->
+<div id="code-screen" class="setup-screen" style="display:none;">
+  <div class="setup-card" style="text-align:center;">
+    <h1>🎉 Family Created!</h1>
+    <p class="tag">Yeh code dusre phones mein enter karein:</p>
+    <div class="code-box" id="display-code">JYOT-XXXXXX</div>
+    <button class="alt full-btn" id="btn-copy-code" style="margin-top:16px;">📋 Copy Code</button>
+    <p class="hint" style="margin-top:16px;">⚠️ Yeh code share karna zaroori hai! Iske bina doosre phone connect nahi honge.</p>
+    <button class="primary-btn" id="btn-goto-app" style="margin-top:20px;width:100%;">→ Start App</button>
   </div>
 </div>
 
 <!-- ================= MAIN APP ================= -->
 <div id="main-app" style="display:none;">
   <h1>🪔 Jyot 3D</h1>
-  <p class="tag">Drag to rotate. Tap a person, then tap a room to send them there.</p>
+  <p class="tag">Family: <b id="family-code-label">JYOT-XXXXXX</b> • Drag to rotate</p>
   <div id="wrap"><canvas id="c"></canvas></div>
 
   <div class="card">
@@ -52,7 +80,7 @@
     <div class="row"><button id="snd" class="alt">🔊 Sound: on</button></div>
     <label class="lbl" for="bri">Room light: <b id="bv">80</b>%</label>
     <input id="bri" type="range" min="15" max="100" step="1" value="80">
-    <label class="lbl" for="wk">Wake-up time (Auto-wake at this time)</label>
+    <label class="lbl" for="wk">Wake-up time (Auto-wake)</label>
     <div class="row">
       <input id="wk" type="time" value="07:00">
       <button id="wdemo" class="alt">⏩ Demo: morning</button>
@@ -67,7 +95,7 @@
       <button id="reset-setup" class="alt" style="font-size:12px; padding:8px;">⚙️ Reset Family Setup</button>
     </div>
   </div>
-  <p class="hint">🔒 End-to-end encrypted. Your location and app usage are never tracked.</p>
+  <p class="hint">🔒 End-to-end encrypted. Location never tracked.</p>
 </div>
 
 <!-- ================= CHAT BOTTOM SHEET ================= -->
@@ -94,7 +122,7 @@
   </div>
 </div>
 
-<!-- ================= CALL OVERLAY (Active Call) ================= -->
+<!-- ================= CALL OVERLAY ================= -->
 <div class="call-overlay" id="call-overlay" style="display:none;">
   <video id="remote-video" autoplay playsinline></video>
   <video id="local-video" autoplay playsinline muted></video>
@@ -111,7 +139,7 @@
   </div>
 </div>
 
-<!-- ================= INCOMING CALL SCREEN ================= -->
+<!-- ================= INCOMING CALL ================= -->
 <div class="incoming-call" id="incoming-call" style="display:none;">
   <div class="inc-content">
     <div class="inc-avatar">👤</div>
@@ -124,9 +152,8 @@
   </div>
 </div>
 
-<!-- Load Three.js -->
 <script>document.write('<script src="three.min.js"><\/script>');</script>
 <script>if(!window.THREE){document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script>');}</script>
-<script src="script.js?v=3"></script>
+<script src="script.js?v=5"></script>
 </body>
 </html>
