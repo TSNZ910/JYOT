@@ -4,12 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Jyot 3D Home</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 
 <!-- Firebase SDKs -->
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-database-compat.js"></script>
+<!-- PeerJS for Audio/Video Calls -->
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
 
@@ -18,9 +21,7 @@
   <div class="setup-card">
     <h1>🪔 Jyot 3D Family Setup</h1>
     <p class="tag">Apne 4 family members ka naam aur gender set karein.</p>
-    
     <div id="members-setup"></div>
-
     <button id="save-setup" class="primary-btn" style="margin-top:16px; width:100%;">✓ Done - Start App</button>
     <p class="hint" style="margin-top:12px;">🔒 End-to-end encrypted. Aapki privacy hamari priority hai.</p>
   </div>
@@ -36,7 +37,6 @@
     <h2 id="who">Mom</h2>
     <p id="info"></p>
     
-    <!-- Chat/Call Buttons -->
     <div class="row">
       <button class="alt iconbtn" onclick="openChat()">💬 Chat <span class="badge" id="chat-badge" style="display:none;">0</span></button>
       <button class="alt iconbtn" onclick="openCall('audio')">📞 Audio</button>
@@ -52,7 +52,7 @@
     <div class="row"><button id="snd" class="alt">🔊 Sound: on</button></div>
     <label class="lbl" for="bri">Room light: <b id="bv">80</b>%</label>
     <input id="bri" type="range" min="15" max="100" step="1" value="80">
-    <label class="lbl" for="wk">Wake-up time</label>
+    <label class="lbl" for="wk">Wake-up time (Auto-wake at this time)</label>
     <div class="row">
       <input id="wk" type="time" value="07:00">
       <button id="wdemo" class="alt">⏩ Demo: morning</button>
@@ -81,29 +81,52 @@
     <button class="jy-mini" onclick="closeChat();openCall('video')">📹</button>
     <button class="jy-x" onclick="closeChat()">✕</button>
   </div>
-
   <div class="jy-msgs" id="chat-messages"></div>
-
   <div class="jy-chips">
     <button class="jy-chip" onclick="quickSend('🪔 I am OK')">🪔 I am OK</button>
     <button class="jy-chip" onclick="quickSend('❤️ Thinking of you')">❤️ Thinking of you</button>
     <button class="jy-chip" onclick="quickSend('Khana kha liya?')">🍽️ Khana?</button>
     <button class="jy-chip" onclick="quickSend('Call me')">📞 Call me</button>
   </div>
-
   <div class="jy-inp">
     <textarea id="chat-input" rows="1" placeholder="Message likhein…"></textarea>
     <button class="jy-send" onclick="sendMessage()">➤</button>
   </div>
 </div>
 
+<!-- ================= CALL OVERLAY (Active Call) ================= -->
+<div class="call-overlay" id="call-overlay" style="display:none;">
+  <video id="remote-video" autoplay playsinline></video>
+  <video id="local-video" autoplay playsinline muted></video>
+  <div class="call-header">
+    <div class="call-info">
+      <b id="call-person-name">Mom</b>
+      <small id="call-timer">00:00</small>
+    </div>
+  </div>
+  <div class="call-controls">
+    <button class="ctrl-btn" id="btn-mic" onclick="toggleMic()">🎙️</button>
+    <button class="ctrl-btn" id="btn-cam" onclick="toggleCam()">📹</button>
+    <button class="ctrl-btn end-call" onclick="endCall()">📞</button>
+  </div>
+</div>
+
+<!-- ================= INCOMING CALL SCREEN ================= -->
+<div class="incoming-call" id="incoming-call" style="display:none;">
+  <div class="inc-content">
+    <div class="inc-avatar">👤</div>
+    <h2 id="inc-name">Dad</h2>
+    <p id="inc-type">Incoming Video Call...</p>
+  </div>
+  <div class="inc-actions">
+    <button class="inc-btn decline" onclick="declineCall()">✕</button>
+    <button class="inc-btn accept" onclick="acceptCall()">📞</button>
+  </div>
+</div>
+
 <!-- Load Three.js -->
-<script>
-document.write('<script src="three.min.js"><\/script>');
-</script>
-<script>
-if(!window.THREE){document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script>');}
-</script>
-<script src="script.js"></script>
+<script>document.write('<script src="three.min.js"><\/script>');</script>
+<script>if(!window.THREE){document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"><\/script>');}</script>
+<script src="script.js?v=3"></script>
 </body>
 </html>
