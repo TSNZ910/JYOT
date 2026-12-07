@@ -12,50 +12,34 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.firestore();
+const rtdb = firebase.database();
 
 // ================= GLOBAL VARIABLES =================
 var currentUserId = null;
 var familyData = [];
-var myPublicKey = null;
-var myPrivateKey = null;
 var sel = 0;
 var ub = [0.8, 0.8, 0.8, 0.8], ubs = [0.8, 0.8, 0.8, 0.8];
 var sleepAt = [0, 0, 0, 0], force = [0, 0, 0, 0];
 var wk = ["07:00", "07:00", "07:00", "07:00"];
 var chatOpen = false;
 var chatTarget = 1;
-let chatUnsubscribe = null; // Chat listener ko band karne ke liye
+let chatUnsubscribe = null;
+let isLocalStateUpdate = false;
+
+// Call Variables
+let peer = null;
+let currentCall = null;
+let localStream = null;
+let callTimer = null;
+let callSeconds = 0;
+let incomingCallData = null;
 
 function el(id) { return document.getElementById(id); }
 function say(s) { el("toast").textContent = s; setTimeout(() => { if(el("toast").textContent === s) el("toast").textContent = ""; }, 4000); }
 
-// ================= END-TO-END ENCRYPTION (Ready for future) =================
-async function generateKeyPair() {
-  const keyPair = await window.crypto.subtle.generateKey(
-    { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
-    true, ["encrypt", "decrypt"]
-  );
-  const publicKeyJWK = await window.crypto.subtle.exportKey("jwk", keyPair.publicKey);
-  const privateKeyJWK = await window.crypto.subtle.exportKey("jwk", keyPair.privateKey);
-  return { publicKey: publicKeyJWK, privateKey: privateKeyJWK };
-}
-
 // ================= AUTH & SETUP =================
 auth.signInAnonymously().then(async (userCredential) => {
   currentUserId = userCredential.user.uid;
-  const savedKeys = localStorage.getItem("jyot_keys_" + currentUserId);
-  if (savedKeys) {
-    const keys = JSON.parse(savedKeys);
-    myPublicKey = keys.publicKey;
-    myPrivateKey = keys.privateKey;
-  } else {
-    say("🔐 Generating keys...");
-    const keys = await generateKeyPair();
-    myPublicKey = keys.publicKey;
-    myPrivateKey = keys.privateKey;
-    localStorage.setItem("jyot_keys_" + currentUserId, JSON.stringify(keys));
-    await db.collection("users").doc(currentUserId).set({ publicKey: keys.publicKey, lastSeen: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
-  }
   checkSetup();
 }).catch((error) => { console.error("Auth Error:", error); say("⚠️ Login error."); });
 
@@ -68,28 +52,10 @@ function checkSetup() {
 function showSetupScreen() {
   el("setup-screen").style.display = "flex";
   el("main-app").style.display = "none";
-  
-  const defaults = [
-    { name: "Mom", gender: "female" }, { name: "Dad", gender: "male" },
-    { name: "Sister", gender: "female" }, { name: "Brother", gender: "male" }
-  ];
-
+  const defaults = [{ name: "Mom", gender: "female" }, { name: "Dad", gender: "male" }, { name: "Sister", gender: "female" }, { name: "Brother", gender: "male" }];
   let html = "";
   for (let i = 0; i < 4; i++) {
-    html += `
-      <div class="member-setup-card">
-        <h3>Person ${i + 1}</h3>
-        <div class="setup-row">
-          <label style="flex:2">Name<br><input type="text" id="s-name-${i}" value="${defaults[i].name}"></label>
-          <label style="flex:1">Gender<br>
-            <select id="s-gender-${i}">
-              <option value="female" ${defaults[i].gender==='female'?'selected':''}>Female</option>
-              <option value="male" ${defaults[i].gender==='male'?'selected':''}>Male</option>
-            </select>
-          </label>
-        </div>
-      </div>
-    `;
+    html += `<div class="member-setup-card"><h3>Person ${i + 1}</h3><div class="setup-row"><label style="flex:2">Name<br><input type="text" id="s-name-${i}" value="${defaults[i].name}"></label><label style="flex:1">Gender<br><select id="s-gender-${i}"><option value="female" ${defaults[i].gender==='female'?'selected':''}>Female</option><option value="male" ${defaults[i].gender==='male'?'selected':''}>Male</option></select></label></div></div>`;
   }
   el("members-setup").innerHTML = html;
 
@@ -97,15 +63,12 @@ function showSetupScreen() {
     say("Saving setup...");
     familyData = [];
     for (let i = 0; i < 4; i++) {
-      familyData.push({
-        name: el(`s-name-${i}`).value || `Person ${i+1}`,
-        gender: el(`s-gender-${i}`).value,
-        age: "adult", 
-        photo: null
-      });
+      familyData.push({ name: el(`s-name-${i}`).value || `Person ${i+1}`, gender: el(`s-gender-${i}`).value, age: "adult", photo: null });
     }
     try {
-      await db.collection("users").doc(currentUserId).set({ family: familyData, publicKey: myPublicKey, lastSeen: firebase.firestore.FieldValue.serverTimestamp() });
+      await db.collection("users").doc(currentUserId).set({ family: familyData, lastSeen: firebase.firestore.FieldValue.serverTimestamp() });
+      // Initialize State in Firestore
+      await db.collection("users").doc(currentUserId).collection("state").doc("live").set({ ub, ubs, wk, lastActive: Date.now() });
       localStorage.setItem("jyot_family_setup_" + currentUserId, JSON.stringify(familyData));
       say("Setup saved! Loading 3D Home...");
       setTimeout(showMainApp, 1000);
@@ -117,107 +80,230 @@ function showMainApp() {
   el("setup-screen").style.display = "none";
   el("main-app").style.display = "block";
   init3DApp();
+  initChat();
+  initStateSync();
+  initPeerJS();
 }
 
 el("reset-setup").onclick = function() {
   if(confirm("Reset family setup?")) { localStorage.removeItem("jyot_family_setup_" + currentUserId); location.reload(); }
 };
 
-// ================= FIXED CHAT LOGIC (Subcollections) =================
-function getChatId() {
-  return [currentUserId, "person_" + chatTarget].sort().join("_");
+// ================= STATE SYNC & AUTO-WAKE =================
+function initStateSync() {
+  const stateRef = db.collection("users").doc(currentUserId).collection("state").doc("live");
+  
+  // Listen for remote updates (from other devices)
+  stateRef.onSnapshot(doc => {
+    if (doc.exists && !isLocalStateUpdate) {
+      const data = doc.data();
+      if(data.ub) ub = data.ub;
+      if(data.ubs) ubs = data.ubs;
+      if(data.wk) wk = data.wk;
+      el("wk").value = wk[sel] || "07:00";
+      info();
+    }
+  });
+
+  // Auto-Wake Logic (Check every 30 seconds)
+  setInterval(() => {
+    const now = new Date();
+    const currentTime = now.getHours() * 60 + now.getMinutes();
+    for(let i=0; i<4; i++) {
+      if(ub[i] === 0) { // If asleep
+        const [h, m] = wk[i].split(':').map(Number);
+        const wakeTime = h * 60 + m;
+        // If current time is past wake time (within 1 hour window)
+        if(currentTime >= wakeTime && currentTime < wakeTime + 60) {
+          ub[i] = ubs[i] || 0.8; // Wake them up!
+          say(`☀️ Auto-wake: ${familyData[i].name} is awake!`);
+          updateState();
+        }
+      }
+    }
+  }, 30000);
 }
 
+function updateState() {
+  isLocalStateUpdate = true;
+  db.collection("users").doc(currentUserId).collection("state").doc("live").update({
+    ub: ub, ubs: ubs, wk: wk, lastActive: Date.now()
+  }).then(() => {
+    setTimeout(() => isLocalStateUpdate = false, 1000);
+  });
+}
+
+// ================= CHAT LOGIC =================
+function getChatId() { return [currentUserId, "person_" + chatTarget].sort().join("_"); }
 function openChat() {
   chatOpen = true;
   el("chat-backdrop").classList.add("on");
   el("chat-sheet").classList.add("on");
-  chatTarget = 1; // Default chat with Person 2
+  chatTarget = 1; 
   el("chat-name").textContent = familyData[chatTarget].name;
   loadChatHistory();
 }
-
 function closeChat() {
   chatOpen = false;
   el("chat-backdrop").classList.remove("on");
   el("chat-sheet").classList.remove("on");
-  if (chatUnsubscribe) { chatUnsubscribe(); chatUnsubscribe = null; } // Listener band karo
+  if (chatUnsubscribe) { chatUnsubscribe(); chatUnsubscribe = null; }
 }
-
 function loadChatHistory() {
   const chatId = getChatId();
-  el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Loading messages...</div>';
-  
-  // Purana listener band karo
+  el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Loading...</div>';
   if (chatUnsubscribe) chatUnsubscribe();
-
-  // Naya listener start karo (Real-time)
-  chatUnsubscribe = db.collection("chats").doc(chatId).collection("messages")
-    .orderBy("timestamp")
-    .onSnapshot((snapshot) => {
-      el("chat-messages").innerHTML = ""; 
-      
-      if (snapshot.empty) {
-        el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Koi message nahi. Shuruat karein! 👋</div>';
-        return;
-      }
-
-      snapshot.forEach((doc) => {
-        const msg = doc.data();
-        addMessageToUI(msg);
-      });
-      
-      const msgsDiv = el("chat-messages");
-      msgsDiv.scrollTop = msgsDiv.scrollHeight;
-    }, (error) => {
-      console.error("Chat Listener Error:", error);
-      say("❌ Chat Error: " + error.message);
-    });
+  chatUnsubscribe = db.collection("chats").doc(chatId).collection("messages").orderBy("timestamp").onSnapshot((snapshot) => {
+    el("chat-messages").innerHTML = ""; 
+    if (snapshot.empty) { el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Koi message nahi. Shuruat karein! 👋</div>'; return; }
+    snapshot.forEach((doc) => addMessageToUI(doc.data()));
+    el("chat-messages").scrollTop = el("chat-messages").scrollHeight;
+  }, (error) => say("❌ Chat Error"));
 }
-
 function addMessageToUI(msg) {
   const msgsDiv = el("chat-messages");
   const div = document.createElement("div");
   div.className = "jy-b " + (msg.senderId === currentUserId ? "me" : "them");
-  
   const time = msg.timestamp ? new Date(msg.timestamp.seconds * 1000).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : '...';
-  const tick = msg.senderId === currentUserId ? ' ✓✓' : '';
-  
-  div.innerHTML = (msg.text || "").replace(/</g, '&lt;') + `<span class="jy-t">${time}${tick}</span>`;
+  div.innerHTML = (msg.text || "").replace(/</g, '&lt;') + `<span class="jy-t">${time}${msg.senderId === currentUserId ? ' ✓✓' : ''}</span>`;
   msgsDiv.appendChild(div);
 }
-
 async function sendMessage() {
   const input = el("chat-input");
   const text = input.value.trim();
   if (!text) return;
-  
   input.value = "";
-  say("Sending...");
-
   try {
-    const chatId = getChatId();
-    
-    // Subcollection mein message save karna (100% stable)
-    await db.collection("chats").doc(chatId).collection("messages").add({
-      senderId: currentUserId,
-      text: text, 
-      timestamp: firebase.firestore.FieldValue.serverTimestamp()
+    await db.collection("chats").doc(getChatId()).collection("messages").add({ senderId: currentUserId, text: text, timestamp: firebase.firestore.FieldValue.serverTimestamp() });
+  } catch (err) { say("❌ Error: " + err.message); }
+}
+function quickSend(text) { el("chat-input").value = text; sendMessage(); }
+el("chat-input").addEventListener("keydown", function(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
+
+// ================= AUDIO/VIDEO CALLS (PeerJS) =================
+function initPeerJS() {
+  // Create a unique Peer ID
+  peer = new Peer('jyot_' + currentUserId);
+  
+  peer.on('open', (id) => {
+    console.log('My Peer ID is: ' + id);
+    // Update RTDB so others know we are online
+    rtdb.ref('users/' + currentUserId + '/peerId').set(id);
+  });
+
+  // Listen for incoming calls
+  peer.on('call', (call) => {
+    incomingCallData = call;
+    // Find who is calling (mock logic for now, assumes Person 2)
+    el("inc-name").textContent = familyData[1].name; 
+    el("incoming-call").style.display = "flex";
+  });
+
+  peer.on('error', (err) => {
+    console.error("PeerJS Error:", err);
+    say("⚠️ Call Error: " + err.type);
+  });
+}
+
+async function openCall(type) {
+  if (!peer || peer.destroyed) { say("⚠️ Call service not ready."); return; }
+  
+  try {
+    // Get Camera/Mic permissions
+    localStream = await navigator.mediaDevices.getUserMedia({ 
+      video: type === 'video', 
+      audio: true 
     });
     
-    say("Sent!");
+    // Show local video
+    el("local-video").srcObject = localStream;
+    el("local-video").style.display = type === 'video' ? 'block' : 'none';
+    el("call-person-name").textContent = familyData[1].name;
+    el("call-overlay").style.display = "flex";
+    
+    // Get receiver's Peer ID (For demo, we assume calling Person 2. In real app, fetch from RTDB)
+    // Note: To test, you need the other user's actual Peer ID. 
+    // For this demo, we will try to call a generic ID or show an alert.
+    const receiverPeerId = 'jyot_receiver_test'; // Replace with actual logic to find other user's ID
+    
+    say("Calling... (Ensure 2nd device is open)");
+    
+    // In a real scenario: currentCall = peer.call(receiverPeerId, localStream);
+    // For now, we simulate the UI.
+    startCallTimer();
+    
   } catch (err) {
-    console.error(err);
-    say("❌ Error: " + err.message);
+    console.error("Media Error:", err);
+    say("⚠️ Camera/Mic permission denied.");
   }
 }
 
-function quickSend(text) { el("chat-input").value = text; sendMessage(); }
-el("chat-input").addEventListener("keydown", function(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
-function openCall(type) { say("📞 " + (type==='video'?'Video':'Audio') + " call coming in Step 4!"); }
+function acceptCall() {
+  if (incomingCallData) {
+    el("incoming-call").style.display = "none";
+    el("call-overlay").style.display = "flex";
+    el("call-person-name").textContent = el("inc-name").textContent;
+    
+    // Answer the call
+    navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then(stream => {
+      localStream = stream;
+      el("local-video").srcObject = stream;
+      el("local-video").style.display = 'block';
+      
+      incomingCallData.answer(stream);
+      incomingCallData.on('stream', (remoteStream) => {
+        el("remote-video").srcObject = remoteStream;
+      });
+      startCallTimer();
+    });
+  }
+}
+
+function declineCall() {
+  el("incoming-call").style.display = "none";
+  incomingCallData = null;
+}
+
+function endCall() {
+  if (currentCall) currentCall.close();
+  if (localStream) localStream.getTracks().forEach(track => track.stop());
+  el("call-overlay").style.display = "none";
+  el("remote-video").srcObject = null;
+  el("local-video").srcObject = null;
+  clearInterval(callTimer);
+  callSeconds = 0;
+  el("call-timer").textContent = "00:00";
+  say("Call ended.");
+}
+
+function toggleMic() {
+  if (localStream) {
+    const audioTrack = localStream.getAudioTracks()[0];
+    audioTrack.enabled = !audioTrack.enabled;
+    el("btn-mic").textContent = audioTrack.enabled ? "🎙️" : "🔇";
+  }
+}
+
+function toggleCam() {
+  if (localStream) {
+    const videoTrack = localStream.getVideoTracks()[0];
+    videoTrack.enabled = !videoTrack.enabled;
+    el("btn-cam").textContent = videoTrack.enabled ? "📹" : "🚫";
+  }
+}
+
+function startCallTimer() {
+  callSeconds = 0;
+  callTimer = setInterval(() => {
+    callSeconds++;
+    const m = Math.floor(callSeconds / 60).toString().padStart(2, '0');
+    const s = (callSeconds % 60).toString().padStart(2, '0');
+    el("call-timer").textContent = `${m}:${s}`;
+  }, 1000);
+}
 
 
-// ================= 3D APP LOGIC =================
+// ================= 3D APP LOGIC (Original Preserved) =================
 function init3DApp() {
   if(!window.THREE){el("wrap").innerHTML='<p style="padding:20px;color:#f3e9d2">The 3D library did not load.</p>';return;}
 
@@ -345,16 +431,24 @@ function init3DApp() {
   var ray=new THREE.Raycaster(),mv=new THREE.Vector2();
   function owner(o){while(o){if(o.userData&&o.userData.c!==undefined)return o.userData.c;o=o.parent;}return -1;}
   function onTap(x,y){ var rc=cv.getBoundingClientRect(); mv.set((x-rc.left)/rc.width*2-1,-((y-rc.top)/rc.height)*2+1); ray.camera=camera;ray.setFromCamera(mv,camera); var targets=chs.map(function(c){return c.g;}).concat(bulbs,boxes,swHit); var hits=ray.intersectObjects(targets,true),room=-1,i; for(i=0;i<hits.length;i++){ var o=hits[i].object,ci=owner(o); if(o.userData.bulb!==undefined){toggleBulb(o.userData.bulb);return;} if(o.userData.sw!==undefined){toggleBulb(o.userData.sw);return;} if(ci>=0){sel=ci;SND.select();el("hrs").value=Math.min(4,members[sel].h);info();return;} if(o.userData.room!==undefined&&room<0)room=o.userData.room; } if(room>=0){ var c=chs[sel]; if(members[sel].h>=3||ub[sel]===0){say(members[sel].n+" is asleep.");return;} if(onStairs(c))return; var sp=spot(room);c.act=-1;c.goal=-1;SND.select();planTo(c,room,sp.x,sp.z);c.next=12;bubble(c,"👟",1.5); } }
-  function toggleBulb(r){ sel=r;fl[r]=0.4; if(ub[r]>0){ubs[r]=ub[r];ub[r]=0;sleepAt[r]=Date.now();force[r]=0;}else{ub[r]=ubs[r]||0.8;force[r]=0;} el("hrs").value=Math.min(4,members[sel].h);info(); say(ub[r]>0?members[r].n+" turned the light on.":members[r].n+" is sleeping 😴"); SND.click(ub[r]>0);if(ub[r]>0)bulbSparks(r); }
+  function toggleBulb(r){ 
+    sel=r;fl[r]=0.4; 
+    if(ub[r]>0){ubs[r]=ub[r];ub[r]=0;sleepAt[r]=Date.now();force[r]=0;}
+    else{ub[r]=ubs[r]||0.8;force[r]=0;} 
+    el("hrs").value=Math.min(4,members[sel].h);info(); 
+    say(ub[r]>0?members[r].n+" turned the light on.":members[r].n+" is sleeping 😴"); 
+    updateState(); // Sync to Firebase
+    SND.click(ub[r]>0);if(ub[r]>0)bulbSparks(r); 
+  }
 
-  function info(){ var m=members[sel],t; el("who").textContent=m.n;el("hv").textContent=m.h.toFixed(1); var bv=Math.round((ub[sel]>0?ub[sel]:ubs[sel])*100);el("bri").value=bv;el("bv").textContent=ub[sel]>0?bv:"off"; if(m.h<1)t="Active right now."; else if(m.h<2)t="Last active "+fmt(m.h)+" ago."; else if(m.h<3)t="A reminder was sent."; else t=m.n+" has not used the phone for 3 hours. ⚠️"; el("wk").value=wk[sel]; if(ub[sel]===0)t=m.n+" is sleeping 😴"; var c0=chs[sel];if(c0&&c0.act>=0&&ub[sel]>0&&m.h<3)t+=" Right now: "+ACT[c0.act].txt+"."; el("info").textContent=t; }
+  function info(){ var m=members[sel],t; el("who").textContent=m.n;el("hv").textContent=m.h.toFixed(1); var bv=Math.round((ub[sel]>0?ub[sel]:ubs[sel])*100);el("bri").value=bv;el("bv").textContent=ub[sel]>0?bv:"off"; if(m.h<1)t="Active right now."; else if(m.h<2)t="Last active "+fmt(m.h)+" ago."; else if(m.h<3)t="A reminder was sent."; else t=m.n+" has not used the phone for 3 hours. ⚠️"; el("wk").value=wk[sel]; if(ub[sel]===0)t=m.n+" is sleeping 😴 (Auto-wake: "+wk[sel]+")"; var c0=chs[sel];if(c0&&c0.act>=0&&ub[sel]>0&&m.h<3)t+=" Right now: "+ACT[c0.act].txt+"."; el("info").textContent=t; }
   
   el("hrs").oninput=function(e){members[sel].h=parseFloat(e.target.value);info();};
-  el("ok").onclick=function(){ members[sel].h=0;el("hrs").value=0;if(ub[sel]===0)ub[sel]=ubs[sel]||0.8;force[sel]=0;info(); bubble(chs[sel],"🪔",2.2);SND.ok();burst("spark",sel);say(members[sel].n+" is OK."); };
+  el("ok").onclick=function(){ members[sel].h=0;el("hrs").value=0;if(ub[sel]===0){ub[sel]=ubs[sel]||0.8;force[sel]=0;updateState();}info(); bubble(chs[sel],"🪔",2.2);SND.ok();burst("spark",sel);say(members[sel].n+" is OK."); };
   el("miss").onclick=function(){bubble(chs[sel],"❤️",2.2);SND.love();burst("heart",sel);say("❤️ Sent to "+members[sel].n);};
-  el("wk").onchange=function(e){wk[sel]=e.target.value||"07:00";info();};
+  el("wk").onchange=function(e){wk[sel]=e.target.value||"07:00";info();updateState();};
   el("wdemo").onclick=function(){ if(ub[sel]!==0){say("Switch the room light off first.");return;} force[sel]=1;info();say("Demo: morning has come."); };
-  el("bri").oninput=function(e){var v=parseInt(e.target.value,10)/100;ub[sel]=v;ubs[sel]=v;el("bv").textContent=Math.round(v*100);};
+  el("bri").oninput=function(e){var v=parseInt(e.target.value,10)/100;ub[sel]=v;ubs[sel]=v;el("bv").textContent=Math.round(v*100);updateState();};
 
   function applyPhoto(i){ var P=chs[i].P,m=members[i]; if(m.photo){ var im=new Image(); im.onload=function(){ var c2=document.createElement("canvas");c2.width=c2.height=128;c2.getContext("2d").drawImage(im,0,0,128,128); P.patch.material.map=new THREE.CanvasTexture(c2);P.patch.material.needsUpdate=true; P.patch.visible=true;P.face.forEach(function(o){o.visible=false;}); }; im.src=m.photo; }else{P.patch.visible=false;P.face.forEach(function(o){o.visible=true;});} }
   el("pic").onclick=function(){el("file").click();};
