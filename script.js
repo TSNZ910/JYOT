@@ -16,6 +16,7 @@ const rtdb = firebase.database();
 
 // ================= GLOBAL VARIABLES =================
 var currentUserId = null;
+var familyCode = null;  // ⭐ NEW: Yeh sabse important variable hai
 var familyData = [];
 var sel = 0;
 var ub = [0.8, 0.8, 0.8, 0.8], ubs = [0.8, 0.8, 0.8, 0.8];
@@ -37,48 +38,221 @@ let incomingCallData = null;
 function el(id) { return document.getElementById(id); }
 function say(s) { el("toast").textContent = s; setTimeout(() => { if(el("toast").textContent === s) el("toast").textContent = ""; }, 4000); }
 
-// ================= AUTH & SETUP =================
-auth.signInAnonymously().then(async (userCredential) => {
-  currentUserId = userCredential.user.uid;
-  checkSetup();
-}).catch((error) => { console.error("Auth Error:", error); say("⚠️ Login error."); });
-
-function checkSetup() {
-  const saved = localStorage.getItem("jyot_family_setup_" + currentUserId);
-  if (saved) { familyData = JSON.parse(saved); showMainApp(); } 
-  else { showSetupScreen(); }
+// ================= GENERATE FAMILY CODE =================
+function generateFamilyCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "JYOT-";
+  for (let i = 0; i < 6; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
 }
 
-function showSetupScreen() {
+// ================= AUTH =================
+auth.signInAnonymously().then((userCredential) => {
+  currentUserId = userCredential.user.uid;
+  console.log("✅ Logged in:", currentUserId);
+  
+  // Check if already joined a family
+  const savedCode = localStorage.getItem("jyot_family_code_" + currentUserId);
+  if (savedCode) {
+    familyCode = savedCode;
+    loadFamilyData();
+  } else {
+    showWelcomeScreen();
+  }
+}).catch((error) => { 
+  console.error("Auth Error:", error); 
+  alert("❌ Login failed: " + error.message + "\n\nFirebase Console mein 'Anonymous Authentication' enable karein!");
+});
+
+// ================= WELCOME SCREEN =================
+function showWelcomeScreen() {
+  el("welcome-screen").style.display = "flex";
+  
+  el("btn-create").onclick = () => {
+    el("welcome-screen").style.display = "none";
+    showSetupScreen("create");
+  };
+  
+  el("btn-join").onclick = () => {
+    el("join-form").style.display = "block";
+  };
+  
+  el("btn-join-go").onclick = () => {
+    const code = el("join-code").value.trim().toUpperCase();
+    if (!code || code.length < 6) {
+      alert("⚠️ Valid Family Code enter karein");
+      return;
+    }
+    joinFamily(code);
+  };
+}
+
+// ================= JOIN FAMILY =================
+async function joinFamily(code) {
+  say("Checking family...");
+  try {
+    const famDoc = await db.collection("families").doc(code).get();
+    if (!famDoc.exists) {
+      alert("❌ Yeh Family Code exist nahi karta!\n\nSahi code enter karein.");
+      return;
+    }
+    
+    // Verify members
+    const famData = famDoc.data();
+    if (!famData.members || famData.members.length !== 4) {
+      alert("❌ Family data corrupt hai.");
+      return;
+    }
+    
+    familyCode = code;
+    familyData = famData.members;
+    localStorage.setItem("jyot_family_code_" + currentUserId, code);
+    
+    say("✅ Joined! Loading...");
+    setTimeout(loadFamilyData, 800);
+  } catch (e) {
+    console.error(e);
+    alert("❌ Error: " + e.message);
+  }
+}
+
+// ================= SETUP SCREEN =================
+function showSetupScreen(mode) {
   el("setup-screen").style.display = "flex";
-  el("main-app").style.display = "none";
-  const defaults = [{ name: "Mom", gender: "female" }, { name: "Dad", gender: "male" }, { name: "Sister", gender: "female" }, { name: "Brother", gender: "male" }];
+  el("setup-subtitle").textContent = mode === "create" 
+    ? "Apne 4 family members ka naam aur gender set karein." 
+    : "Family join ho gayi! Apna role select karein.";
+  
+  const defaults = [
+    { name: "Mom", gender: "female" },
+    { name: "Dad", gender: "male" },
+    { name: "Sister", gender: "female" },
+    { name: "Brother", gender: "male" }
+  ];
+
   let html = "";
   for (let i = 0; i < 4; i++) {
-    html += `<div class="member-setup-card"><h3>Person ${i + 1}</h3><div class="setup-row"><label style="flex:2">Name<br><input type="text" id="s-name-${i}" value="${defaults[i].name}"></label><label style="flex:1">Gender<br><select id="s-gender-${i}"><option value="female" ${defaults[i].gender==='female'?'selected':''}>Female</option><option value="male" ${defaults[i].gender==='male'?'selected':''}>Male</option></select></label></div></div>`;
+    html += `
+      <div class="member-setup-card">
+        <h3>Person ${i + 1}</h3>
+        <div class="setup-row">
+          <label style="flex:2">Name<br><input type="text" id="s-name-${i}" value="${defaults[i].name}"></label>
+          <label style="flex:1">Gender<br>
+            <select id="s-gender-${i}">
+              <option value="female" ${defaults[i].gender==='female'?'selected':''}>Female</option>
+              <option value="male" ${defaults[i].gender==='male'?'selected':''}>Male</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    `;
   }
   el("members-setup").innerHTML = html;
 
   el("save-setup").onclick = async function() {
-    say("Saving setup...");
+    if (!currentUserId) { alert("❌ Login nahi hua!"); return; }
+    
+    say("Saving...");
     familyData = [];
     for (let i = 0; i < 4; i++) {
-      familyData.push({ name: el(`s-name-${i}`).value || `Person ${i+1}`, gender: el(`s-gender-${i}`).value, age: "adult", photo: null });
+      familyData.push({
+        name: el(`s-name-${i}`).value || `Person ${i+1}`,
+        gender: el(`s-gender-${i}`).value,
+        age: "adult",
+        photo: null
+      });
     }
+    
     try {
-      await db.collection("users").doc(currentUserId).set({ family: familyData, lastSeen: firebase.firestore.FieldValue.serverTimestamp() });
-      // Initialize State in Firestore
-      await db.collection("users").doc(currentUserId).collection("state").doc("live").set({ ub, ubs, wk, lastActive: Date.now() });
-      localStorage.setItem("jyot_family_setup_" + currentUserId, JSON.stringify(familyData));
-      say("Setup saved! Loading 3D Home...");
-      setTimeout(showMainApp, 1000);
-    } catch (e) { console.error(e); say("⚠️ Save failed."); }
+      // Generate family code
+      familyCode = generateFamilyCode();
+      
+      // Save family document
+      await db.collection("families").doc(familyCode).set({
+        members: familyData,
+        createdBy: currentUserId,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+        state: { ub, ubs, wk, lastActive: Date.now() }
+      });
+      
+      // Link this user to family
+      await db.collection("families").doc(familyCode).collection("members").doc(currentUserId).set({
+        userId: currentUserId,
+        role: 0, // Creator is Person 1 (Mom)
+        joinedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      
+      localStorage.setItem("jyot_family_code_" + currentUserId, familyCode);
+      
+      // Show code screen
+      el("setup-screen").style.display = "none";
+      el("code-screen").style.display = "flex";
+      el("display-code").textContent = familyCode;
+      
+      el("btn-copy-code").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(familyCode);
+          say("✅ Code copied!");
+        } catch (e) {
+          alert("Code manually copy karein: " + familyCode);
+        }
+      };
+      
+      el("btn-goto-app").onclick = () => {
+        el("code-screen").style.display = "none";
+        showMainApp();
+      };
+      
+    } catch (e) {
+      console.error(e);
+      alert("❌ Save Error: " + e.message);
+    }
   };
 }
 
+// ================= LOAD FAMILY DATA =================
+async function loadFamilyData() {
+  try {
+    const famDoc = await db.collection("families").doc(familyCode).get();
+    if (!famDoc.exists) {
+      localStorage.removeItem("jyot_family_code_" + currentUserId);
+      showWelcomeScreen();
+      return;
+    }
+    
+    const data = famDoc.data();
+    familyData = data.members;
+    
+    // Load state
+    if (data.state) {
+      ub = data.state.ub || ub;
+      ubs = data.state.ubs || ubs;
+      wk = data.state.wk || wk;
+    }
+    
+    // Find my role
+    const membersSnap = await db.collection("families").doc(familyCode).collection("members").get();
+    let myRole = 0;
+    membersSnap.forEach(doc => {
+      if (doc.id === currentUserId) myRole = doc.data().role || 0;
+    });
+    
+    sel = myRole;
+    showMainApp();
+  } catch (e) {
+    console.error(e);
+    alert("❌ Load Error: " + e.message);
+  }
+}
+
 function showMainApp() {
+  el("welcome-screen").style.display = "none";
   el("setup-screen").style.display = "none";
+  el("code-screen").style.display = "none";
   el("main-app").style.display = "block";
+  el("family-code-label").textContent = familyCode;
   init3DApp();
   initChat();
   initStateSync();
@@ -86,80 +260,99 @@ function showMainApp() {
 }
 
 el("reset-setup").onclick = function() {
-  if(confirm("Reset family setup?")) { localStorage.removeItem("jyot_family_setup_" + currentUserId); location.reload(); }
+  if(confirm("Reset family setup?")) { 
+    localStorage.removeItem("jyot_family_code_" + currentUserId); 
+    location.reload(); 
+  }
 };
 
-// ================= STATE SYNC & AUTO-WAKE =================
+// ================= STATE SYNC =================
 function initStateSync() {
-  const stateRef = db.collection("users").doc(currentUserId).collection("state").doc("live");
+  const stateRef = db.collection("families").doc(familyCode);
   
-  // Listen for remote updates (from other devices)
   stateRef.onSnapshot(doc => {
     if (doc.exists && !isLocalStateUpdate) {
       const data = doc.data();
-      if(data.ub) ub = data.ub;
-      if(data.ubs) ubs = data.ubs;
-      if(data.wk) wk = data.wk;
-      el("wk").value = wk[sel] || "07:00";
-      info();
+      if (data.state) {
+        ub = data.state.ub || ub;
+        ubs = data.state.ubs || ubs;
+        wk = data.state.wk || wk;
+        el("wk").value = wk[sel] || "07:00";
+        info();
+      }
     }
   });
 
-  // Auto-Wake Logic (Check every 30 seconds)
+  // Auto-Wake
   setInterval(() => {
     const now = new Date();
     const currentTime = now.getHours() * 60 + now.getMinutes();
-    for(let i=0; i<4; i++) {
-      if(ub[i] === 0) { // If asleep
+    let changed = false;
+    for (let i = 0; i < 4; i++) {
+      if (ub[i] === 0) {
         const [h, m] = wk[i].split(':').map(Number);
         const wakeTime = h * 60 + m;
-        // If current time is past wake time (within 1 hour window)
-        if(currentTime >= wakeTime && currentTime < wakeTime + 60) {
-          ub[i] = ubs[i] || 0.8; // Wake them up!
-          say(`☀️ Auto-wake: ${familyData[i].name} is awake!`);
-          updateState();
+        if (currentTime >= wakeTime && currentTime < wakeTime + 60) {
+          ub[i] = ubs[i] || 0.8;
+          changed = true;
         }
       }
     }
+    if (changed) updateState();
   }, 30000);
 }
 
 function updateState() {
   isLocalStateUpdate = true;
-  db.collection("users").doc(currentUserId).collection("state").doc("live").update({
-    ub: ub, ubs: ubs, wk: wk, lastActive: Date.now()
+  db.collection("families").doc(familyCode).update({
+    state: { ub, ubs, wk, lastActive: Date.now() }
   }).then(() => {
     setTimeout(() => isLocalStateUpdate = false, 1000);
   });
 }
 
 // ================= CHAT LOGIC =================
-function getChatId() { return [currentUserId, "person_" + chatTarget].sort().join("_"); }
+function getChatId() {
+  // Chat between me (sel) and target
+  const pair = [sel, chatTarget].sort().join("_");
+  return `chat_${pair}`;
+}
+
 function openChat() {
   chatOpen = true;
   el("chat-backdrop").classList.add("on");
   el("chat-sheet").classList.add("on");
-  chatTarget = 1; 
+  chatTarget = (sel === 0) ? 1 : 0; // Chat with other person
   el("chat-name").textContent = familyData[chatTarget].name;
   loadChatHistory();
 }
+
 function closeChat() {
   chatOpen = false;
   el("chat-backdrop").classList.remove("on");
   el("chat-sheet").classList.remove("on");
   if (chatUnsubscribe) { chatUnsubscribe(); chatUnsubscribe = null; }
 }
+
 function loadChatHistory() {
   const chatId = getChatId();
   el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Loading...</div>';
   if (chatUnsubscribe) chatUnsubscribe();
-  chatUnsubscribe = db.collection("chats").doc(chatId).collection("messages").orderBy("timestamp").onSnapshot((snapshot) => {
-    el("chat-messages").innerHTML = ""; 
-    if (snapshot.empty) { el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Koi message nahi. Shuruat karein! 👋</div>'; return; }
-    snapshot.forEach((doc) => addMessageToUI(doc.data()));
-    el("chat-messages").scrollTop = el("chat-messages").scrollHeight;
-  }, (error) => say("❌ Chat Error"));
+  
+  chatUnsubscribe = db.collection("families").doc(familyCode)
+    .collection("chats").doc(chatId)
+    .collection("messages").orderBy("timestamp")
+    .onSnapshot((snapshot) => {
+      el("chat-messages").innerHTML = "";
+      if (snapshot.empty) {
+        el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Koi message nahi. Shuruat karein! 👋</div>';
+        return;
+      }
+      snapshot.forEach(doc => addMessageToUI(doc.data()));
+      el("chat-messages").scrollTop = el("chat-messages").scrollHeight;
+    }, error => say("❌ Chat Error"));
 }
+
 function addMessageToUI(msg) {
   const msgsDiv = el("chat-messages");
   const div = document.createElement("div");
@@ -168,69 +361,92 @@ function addMessageToUI(msg) {
   div.innerHTML = (msg.text || "").replace(/</g, '&lt;') + `<span class="jy-t">${time}${msg.senderId === currentUserId ? ' ✓✓' : ''}</span>`;
   msgsDiv.appendChild(div);
 }
+
 async function sendMessage() {
   const input = el("chat-input");
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
+  
   try {
-    await db.collection("chats").doc(getChatId()).collection("messages").add({ senderId: currentUserId, text: text, timestamp: firebase.firestore.FieldValue.serverTimestamp() });
+    await db.collection("families").doc(familyCode)
+      .collection("chats").doc(getChatId())
+      .collection("messages").add({
+        senderId: currentUserId,
+        senderRole: sel,
+        text: text,
+        timestamp: firebase.firestore.FieldValue.serverTimestamp()
+      });
   } catch (err) { say("❌ Error: " + err.message); }
 }
+
 function quickSend(text) { el("chat-input").value = text; sendMessage(); }
 el("chat-input").addEventListener("keydown", function(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
 
-// ================= AUDIO/VIDEO CALLS (PeerJS) =================
+// ================= PEERJS CALLS =================
 function initPeerJS() {
-  // Create a unique Peer ID
-  peer = new Peer('jyot_' + currentUserId);
+  const peerId = `jyot_${familyCode}_${sel}`;
+  peer = new Peer(peerId);
   
   peer.on('open', (id) => {
-    console.log('My Peer ID is: ' + id);
-    // Update RTDB so others know we are online
-    rtdb.ref('users/' + currentUserId + '/peerId').set(id);
+    console.log('My Peer ID:', id);
+    // Save peer ID to RTDB
+    rtdb.ref(`families/${familyCode}/peers/${sel}`).set({
+      peerId: id,
+      userId: currentUserId,
+      online: true,
+      lastSeen: firebase.database.ServerValue.TIMESTAMP
+    });
   });
-
-  // Listen for incoming calls
+  
   peer.on('call', (call) => {
     incomingCallData = call;
-    // Find who is calling (mock logic for now, assumes Person 2)
-    el("inc-name").textContent = familyData[1].name; 
+    const callerMeta = call.metadata || {};
+    el("inc-name").textContent = familyData[callerMeta.fromRole || 0]?.name || "Family Member";
+    el("inc-type").textContent = callerMeta.video ? "Incoming Video Call..." : "Incoming Audio Call...";
     el("incoming-call").style.display = "flex";
   });
-
+  
   peer.on('error', (err) => {
     console.error("PeerJS Error:", err);
-    say("⚠️ Call Error: " + err.type);
+    if (err.type === 'unavailable-id') {
+      say("⚠️ Doosra phone isi role se connected hai. Ek hi role ek hi phone.");
+    }
+  });
+  
+  // Cleanup on unload
+  window.addEventListener('beforeunload', () => {
+    rtdb.ref(`families/${familyCode}/peers/${sel}`).set({ online: false });
   });
 }
 
 async function openCall(type) {
   if (!peer || peer.destroyed) { say("⚠️ Call service not ready."); return; }
   
+  const targetPeerId = `jyot_${familyCode}_${chatTarget}`;
+  
   try {
-    // Get Camera/Mic permissions
-    localStream = await navigator.mediaDevices.getUserMedia({ 
-      video: type === 'video', 
-      audio: true 
+    localStream = await navigator.mediaDevices.getUserMedia({
+      video: type === 'video',
+      audio: true
     });
     
-    // Show local video
     el("local-video").srcObject = localStream;
     el("local-video").style.display = type === 'video' ? 'block' : 'none';
-    el("call-person-name").textContent = familyData[1].name;
+    el("call-person-name").textContent = familyData[chatTarget].name;
     el("call-overlay").style.display = "flex";
+    say("Calling " + familyData[chatTarget].name + "...");
     
-    // Get receiver's Peer ID (For demo, we assume calling Person 2. In real app, fetch from RTDB)
-    // Note: To test, you need the other user's actual Peer ID. 
-    // For this demo, we will try to call a generic ID or show an alert.
-    const receiverPeerId = 'jyot_receiver_test'; // Replace with actual logic to find other user's ID
+    currentCall = peer.call(targetPeerId, localStream, { 
+      metadata: { fromRole: sel, video: type === 'video' } 
+    });
     
-    say("Calling... (Ensure 2nd device is open)");
+    currentCall.on('stream', (remoteStream) => {
+      el("remote-video").srcObject = remoteStream;
+      startCallTimer();
+    });
     
-    // In a real scenario: currentCall = peer.call(receiverPeerId, localStream);
-    // For now, we simulate the UI.
-    startCallTimer();
+    currentCall.on('close', () => endCall());
     
   } catch (err) {
     console.error("Media Error:", err);
@@ -239,56 +455,60 @@ async function openCall(type) {
 }
 
 function acceptCall() {
-  if (incomingCallData) {
-    el("incoming-call").style.display = "none";
-    el("call-overlay").style.display = "flex";
-    el("call-person-name").textContent = el("inc-name").textContent;
+  if (!incomingCallData) return;
+  el("incoming-call").style.display = "none";
+  el("call-overlay").style.display = "flex";
+  
+  const meta = incomingCallData.metadata || {};
+  el("call-person-name").textContent = familyData[meta.fromRole || 0]?.name || "Family";
+  
+  navigator.mediaDevices.getUserMedia({ video: meta.video, audio: true }).then(stream => {
+    localStream = stream;
+    el("local-video").srcObject = stream;
+    el("local-video").style.display = meta.video ? 'block' : 'none';
     
-    // Answer the call
-    navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then(stream => {
-      localStream = stream;
-      el("local-video").srcObject = stream;
-      el("local-video").style.display = 'block';
-      
-      incomingCallData.answer(stream);
-      incomingCallData.on('stream', (remoteStream) => {
-        el("remote-video").srcObject = remoteStream;
-      });
-      startCallTimer();
+    incomingCallData.answer(stream);
+    currentCall = incomingCallData;
+    incomingCallData = null;
+    
+    currentCall.on('stream', (remoteStream) => {
+      el("remote-video").srcObject = remoteStream;
     });
-  }
+    currentCall.on('close', () => endCall());
+    startCallTimer();
+  });
 }
 
 function declineCall() {
-  el("incoming-call").style.display = "none";
+  if (incomingCallData) incomingCallData.close();
   incomingCallData = null;
+  el("incoming-call").style.display = "none";
 }
 
 function endCall() {
   if (currentCall) currentCall.close();
-  if (localStream) localStream.getTracks().forEach(track => track.stop());
+  if (localStream) localStream.getTracks().forEach(t => t.stop());
   el("call-overlay").style.display = "none";
   el("remote-video").srcObject = null;
   el("local-video").srcObject = null;
   clearInterval(callTimer);
   callSeconds = 0;
   el("call-timer").textContent = "00:00";
+  currentCall = null;
   say("Call ended.");
 }
 
 function toggleMic() {
   if (localStream) {
-    const audioTrack = localStream.getAudioTracks()[0];
-    audioTrack.enabled = !audioTrack.enabled;
-    el("btn-mic").textContent = audioTrack.enabled ? "🎙️" : "🔇";
+    const t = localStream.getAudioTracks()[0];
+    if (t) { t.enabled = !t.enabled; el("btn-mic").textContent = t.enabled ? "🎙️" : "🔇"; }
   }
 }
 
 function toggleCam() {
   if (localStream) {
-    const videoTrack = localStream.getVideoTracks()[0];
-    videoTrack.enabled = !videoTrack.enabled;
-    el("btn-cam").textContent = videoTrack.enabled ? "📹" : "🚫";
+    const t = localStream.getVideoTracks()[0];
+    if (t) { t.enabled = !t.enabled; el("btn-cam").textContent = t.enabled ? "📹" : "🚫"; }
   }
 }
 
@@ -302,10 +522,9 @@ function startCallTimer() {
   }, 1000);
 }
 
-
-// ================= 3D APP LOGIC (Original Preserved) =================
+// ================= 3D APP LOGIC =================
 function init3DApp() {
-  if(!window.THREE){el("wrap").innerHTML='<p style="padding:20px;color:#f3e9d2">The 3D library did not load.</p>';return;}
+  if(!window.THREE){el("wrap").innerHTML='<p style="padding:20px;color:#f3e9d2">3D library did not load.</p>';return;}
 
   var members = familyData.map((f, i) => {
     let sc = 1.0, dress = 0, long = 0;
@@ -317,7 +536,7 @@ function init3DApp() {
     else if (f.age === 'teen') { sc = 0.85; shirt = 0x8e5bd6; pants = 0x3a3f66; }
     else if (f.age === 'senior') { sc = 0.9; hair = 0xaaaaaa; shirt = 0x7f8c8d; }
     if (f.gender === 'female' && f.age !== 'child') { dress = 1; long = 1; }
-    return { n: f.name, h: 0, skin: skin, hair: hair, shirt: shirt, pants: pants, sc: sc, dress: dress, long: long, photo: f.photo };
+    return { n: f.name, h: 0, skin, hair, shirt, pants, sc, dress, long, photo: f.photo };
   });
 
   function lvl(h){return Math.max(0.05,1-(h/3)*0.95)}
@@ -407,7 +626,7 @@ function init3DApp() {
   function person(m){ var g=new THREE.Group(),bd=new THREE.Group();g.add(bd); var skin=M(m.skin,.6),shirt=M(m.shirt,.8),pants=M(m.pants,.8),hair=M(m.hair,.9),P={}; function cyl(rt,rb,h,mt,x,y,z,p){var o=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,12),mt);o.position.set(x,y,z);(p||bd).add(o);return o;} [-1,1].forEach(function(s){ var lg=new THREE.Group();lg.position.set(s*0.1,0.92,0);bd.add(lg); cyl(0.078,0.058,0.86,pants,0,-0.43,0,lg); var sh=new THREE.Mesh(new THREE.BoxGeometry(0.11,0.07,0.24),M(0x222222));sh.position.set(0,-0.89,0.05);lg.add(sh); P[s<0?"lL":"lR"]=lg; var ar=new THREE.Group();ar.position.set(s*0.25,1.5,0);bd.add(ar); cyl(0.052,0.046,0.3,shirt,0,-0.15,0,ar);cyl(0.042,0.036,0.3,skin,0,-0.45,0,ar); var hd=new THREE.Mesh(new THREE.SphereGeometry(0.045,10,8),skin);hd.position.y=-0.63;ar.add(hd); P[s<0?"aL":"aR"]=ar; }); cyl(0.2,0.165,0.62,shirt,0,1.23,0); cyl(0.165,0.17,0.2,pants,0,0.94,0); if(m.dress)cyl(0.17,0.32,0.62,shirt,0,0.7,0); cyl(0.045,0.05,0.12,skin,0,1.58,0); var head=new THREE.Group();head.position.y=1.71;head.scale.set(0.93,1.08,1);bd.add(head); head.add(new THREE.Mesh(new THREE.SphereGeometry(0.13,24,18),skin)); var hc=new THREE.Mesh(new THREE.SphereGeometry(0.139,22,14,0,6.283,0,1.9),hair);hc.rotation.x=-0.28;head.add(hc); if(m.long){var lh=new THREE.Mesh(new THREE.CylinderGeometry(0.125,0.1,0.42,14),hair);lh.position.set(0,-0.15,-0.06);head.add(lh);} var face=[]; [-1,1].forEach(function(s){ var e=new THREE.Mesh(new THREE.SphereGeometry(0.02,8,8),M(0x1a1010,.3));e.position.set(s*0.045,0.015,0.118);head.add(e);face.push(e); var b=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.009,0.01),hair);b.position.set(s*0.045,0.058,0.122);head.add(b);face.push(b); }); var no=new THREE.Mesh(new THREE.SphereGeometry(0.02,8,8),M(m.skin*0.93,.6));no.position.set(0,-0.012,0.13);head.add(no);face.push(no); var mo=new THREE.Mesh(new THREE.BoxGeometry(0.055,0.009,0.01),M(0xa14a4a));mo.position.set(0,-0.055,0.122);head.add(mo);face.push(mo); var patch=new THREE.Mesh(new THREE.SphereGeometry(0.143,24,20,Math.PI/2-0.8,1.6,0.55,1.7),new THREE.MeshStandardMaterial({color:0xffffff,roughness:.8})); patch.visible=false;head.add(patch); P.patch=patch;P.face=face; g.scale.setScalar(m.sc); return {g:g,bd:bd,P:P}; }
 
   var chs=[];
-  for(var n=0;n<4;n++){ var pp=person(members[n]),nm=sprite(1.5,0.375,256,64),bb=sprite(0.55,0.55,64,64); pp.g.add(nm.sp);pp.g.add(bb.sp); nm.sp.position.y=2.05;bb.sp.position.y=2.5; drawName(nm,members[n].n);drawBub(bb,""); pp.g.userData.c=n;scene.add(pp.g); var col=n&1,asl=members[n].h>=3; chs.push({i:n,g:pp.g,bd:pp.bd,P:pp.P,nm:nm,bb:bb, x:asl?(col?1.8:-1.8):rnd(col?1:-3,col?3:-1),y:fy(n>>1),z:asl?0.7:rnd(-0.3,1.1), path:[],next:rnd(1,4),act:-1,goal:-1,actT:0,pt:0,sa:-2,lie:asl,f:asl?1:0,yaw:0,ph:0,bt:0,btxt:"",mv:false}); if(members[n].photo) { var im=new Image(); im.onload=function(idx){ return function() { var c2=document.createElement("canvas");c2.width=c2.height=128;c2.getContext("2d").drawImage(im,0,0,128,128); chs[idx].P.patch.material.map=new THREE.CanvasTexture(c2);chs[idx].P.patch.material.needsUpdate=true; chs[idx].P.patch.visible=true;chs[idx].P.face.forEach(function(o){o.visible=false;}); }}(n); im.src=members[n].photo; } }
+  for(var n=0;n<4;n++){ var pp=person(members[n]),nm=sprite(1.5,0.375,256,64),bb=sprite(0.55,0.55,64,64); pp.g.add(nm.sp);pp.g.add(bb.sp); nm.sp.position.y=2.05;bb.sp.position.y=2.5; drawName(nm,members[n].n);drawBub(bb,""); pp.g.userData.c=n;scene.add(pp.g); var col=n&1; chs.push({i:n,g:pp.g,bd:pp.bd,P:pp.P,nm:nm,bb:bb, x:rnd(col?1:-3,col?3:-1),y:fy(n>>1),z:rnd(-0.3,1.1), path:[],next:rnd(1,4),act:-1,goal:-1,actT:0,pt:0,sa:-2,lie:false,f:0,yaw:0,ph:0,bt:0,btxt:"",mv:false}); if(members[n].photo) { var im=new Image(); im.onload=function(idx){ return function() { var c2=document.createElement("canvas");c2.width=c2.height=128;c2.getContext("2d").drawImage(im,0,0,128,128); chs[idx].P.patch.material.map=new THREE.CanvasTexture(c2);chs[idx].P.patch.material.needsUpdate=true; chs[idx].P.patch.visible=true;chs[idx].P.face.forEach(function(o){o.visible=false;}); }}(n); im.src=members[n].photo; } }
 
   function planTo(c,r,tx,tz){ var tf=r>>1,tc=r&1,cf=c.y>1.5?0:1,cc=c.x<0?0:1,p=[]; function door(f){p.push({x:0,y:fy(f),z:0.9});} if(cf===tf){if(cc!==tc)door(cf);} else if(cf===1){if(cc===0)door(1);p.push({x:0.35,y:0.12,z:-1.15});p.push({x:3.95,y:3.02,z:-1.15});if(tc===0)door(0);} else{if(cc===0)door(0);p.push({x:3.95,y:3.02,z:-1.15});p.push({x:0.35,y:0.12,z:-1.15});if(tc===0)door(1);} p.push({x:tx,y:fy(tf),z:tz});c.path=p; }
   function spot(r){ var z,x; if(r&1){z=rnd(-0.4,1.1);x=z<0.15?rnd(0.8,4.0):rnd(0.8,2.3);} else{z=rnd(-1.0,1.1);x=z<0.15?rnd(-4.0,-0.8):rnd(-2.3,-0.8);} return {x:x,z:z}; }
@@ -431,17 +650,9 @@ function init3DApp() {
   var ray=new THREE.Raycaster(),mv=new THREE.Vector2();
   function owner(o){while(o){if(o.userData&&o.userData.c!==undefined)return o.userData.c;o=o.parent;}return -1;}
   function onTap(x,y){ var rc=cv.getBoundingClientRect(); mv.set((x-rc.left)/rc.width*2-1,-((y-rc.top)/rc.height)*2+1); ray.camera=camera;ray.setFromCamera(mv,camera); var targets=chs.map(function(c){return c.g;}).concat(bulbs,boxes,swHit); var hits=ray.intersectObjects(targets,true),room=-1,i; for(i=0;i<hits.length;i++){ var o=hits[i].object,ci=owner(o); if(o.userData.bulb!==undefined){toggleBulb(o.userData.bulb);return;} if(o.userData.sw!==undefined){toggleBulb(o.userData.sw);return;} if(ci>=0){sel=ci;SND.select();el("hrs").value=Math.min(4,members[sel].h);info();return;} if(o.userData.room!==undefined&&room<0)room=o.userData.room; } if(room>=0){ var c=chs[sel]; if(members[sel].h>=3||ub[sel]===0){say(members[sel].n+" is asleep.");return;} if(onStairs(c))return; var sp=spot(room);c.act=-1;c.goal=-1;SND.select();planTo(c,room,sp.x,sp.z);c.next=12;bubble(c,"👟",1.5); } }
-  function toggleBulb(r){ 
-    sel=r;fl[r]=0.4; 
-    if(ub[r]>0){ubs[r]=ub[r];ub[r]=0;sleepAt[r]=Date.now();force[r]=0;}
-    else{ub[r]=ubs[r]||0.8;force[r]=0;} 
-    el("hrs").value=Math.min(4,members[sel].h);info(); 
-    say(ub[r]>0?members[r].n+" turned the light on.":members[r].n+" is sleeping 😴"); 
-    updateState(); // Sync to Firebase
-    SND.click(ub[r]>0);if(ub[r]>0)bulbSparks(r); 
-  }
+  function toggleBulb(r){ sel=r;fl[r]=0.4; if(ub[r]>0){ubs[r]=ub[r];ub[r]=0;sleepAt[r]=Date.now();force[r]=0;}else{ub[r]=ubs[r]||0.8;force[r]=0;} el("hrs").value=Math.min(4,members[sel].h);info(); say(ub[r]>0?members[r].n+" turned the light on.":members[r].n+" is sleeping 😴"); updateState(); SND.click(ub[r]>0);if(ub[r]>0)bulbSparks(r); }
 
-  function info(){ var m=members[sel],t; el("who").textContent=m.n;el("hv").textContent=m.h.toFixed(1); var bv=Math.round((ub[sel]>0?ub[sel]:ubs[sel])*100);el("bri").value=bv;el("bv").textContent=ub[sel]>0?bv:"off"; if(m.h<1)t="Active right now."; else if(m.h<2)t="Last active "+fmt(m.h)+" ago."; else if(m.h<3)t="A reminder was sent."; else t=m.n+" has not used the phone for 3 hours. ⚠️"; el("wk").value=wk[sel]; if(ub[sel]===0)t=m.n+" is sleeping 😴 (Auto-wake: "+wk[sel]+")"; var c0=chs[sel];if(c0&&c0.act>=0&&ub[sel]>0&&m.h<3)t+=" Right now: "+ACT[c0.act].txt+"."; el("info").textContent=t; }
+  function info(){ var m=members[sel],t; el("who").textContent=m.n;el("hv").textContent=m.h.toFixed(1); var bv=Math.round((ub[sel]>0?ub[sel]:ubs[sel])*100);el("bri").value=bv;el("bv").textContent=ub[sel]>0?bv:"off"; if(m.h<1)t="Active right now."; else if(m.h<2)t="Last active "+fmt(m.h)+" ago."; else if(m.h<3)t="A reminder was sent."; else t=m.n+" has not used phone for 3 hours. ⚠️"; el("wk").value=wk[sel]; if(ub[sel]===0)t=m.n+" is sleeping 😴 (Auto-wake: "+wk[sel]+")"; var c0=chs[sel];if(c0&&c0.act>=0&&ub[sel]>0&&m.h<3)t+=" Right now: "+ACT[c0.act].txt+"."; el("info").textContent=t; }
   
   el("hrs").oninput=function(e){members[sel].h=parseFloat(e.target.value);info();};
   el("ok").onclick=function(){ members[sel].h=0;el("hrs").value=0;if(ub[sel]===0){ub[sel]=ubs[sel]||0.8;force[sel]=0;updateState();}info(); bubble(chs[sel],"🪔",2.2);SND.ok();burst("spark",sel);say(members[sel].n+" is OK."); };
@@ -452,8 +663,8 @@ function init3DApp() {
 
   function applyPhoto(i){ var P=chs[i].P,m=members[i]; if(m.photo){ var im=new Image(); im.onload=function(){ var c2=document.createElement("canvas");c2.width=c2.height=128;c2.getContext("2d").drawImage(im,0,0,128,128); P.patch.material.map=new THREE.CanvasTexture(c2);P.patch.material.needsUpdate=true; P.patch.visible=true;P.face.forEach(function(o){o.visible=false;}); }; im.src=m.photo; }else{P.patch.visible=false;P.face.forEach(function(o){o.visible=true;});} }
   el("pic").onclick=function(){el("file").click();};
-  el("file").onchange=function(e){ var f=e.target.files&&e.target.files[0];if(!f)return; var rd=new FileReader(); rd.onload=function(){ var im=new Image(); im.onload=function(){ var s=Math.min(im.width,im.height),c=document.createElement("canvas");c.width=c.height=128; c.getContext("2d").drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,128,128); members[sel].photo=c.toDataURL("image/jpeg",0.8);applyPhoto(sel); db.collection("users").doc(currentUserId).update({ ["family."+sel+".photo"]: members[sel].photo }); localStorage.setItem("jyot_family_setup_" + currentUserId, JSON.stringify(members.map(m => ({name:m.n, gender:m.dress?'female':'male', age:m.sc<0.7?'child':m.sc<0.9?'teen':m.sc<0.95?'senior':'adult', photo:m.photo})))); say(members[sel].n+"'s face was added."); }; im.src=rd.result; }; rd.readAsDataURL(f);e.target.value=""; };
-  el("unpic").onclick=function(){ delete members[sel].photo;applyPhoto(sel); db.collection("users").doc(currentUserId).update({ ["family."+sel+".photo"]: null }); say("Photo removed."); };
+  el("file").onchange=function(e){ var f=e.target.files&&e.target.files[0];if(!f)return; var rd=new FileReader(); rd.onload=function(){ var im=new Image(); im.onload=function(){ var s=Math.min(im.width,im.height),c=document.createElement("canvas");c.width=c.height=128; c.getContext("2d").drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,128,128); members[sel].photo=c.toDataURL("image/jpeg",0.8);applyPhoto(sel); familyData[sel].photo=members[sel].photo; db.collection("families").doc(familyCode).update({ ["members."+sel+".photo"]: members[sel].photo }); say(members[sel].n+"'s face added."); }; im.src=rd.result; }; rd.readAsDataURL(f);e.target.value=""; };
+  el("unpic").onclick=function(){ delete members[sel].photo;familyData[sel].photo=null;applyPhoto(sel); db.collection("families").doc(familyCode).update({ ["members."+sel+".photo"]: null }); say("Photo removed."); };
 
   var rl=[0,0,0,0],clock=new THREE.Clock(),amber=new THREE.Color(0xffd27a),night=new THREE.Color(0x5a78ff);
   function frame(){ var dt=Math.min(0.05,clock.getDelta()),T=clock.elapsedTime; for(var i=0;i<4;i++){ var c=chs[i],m=members[i],h=m.h,col=i&1,slp=(h>=3||ub[i]===0); var ax=col?1.8:-1.8,az0=0.7; if(slp){ c.act=-1;c.goal=-1; if(!c.lie){ var at=Math.abs(c.x-ax)<0.15&&Math.abs(c.z-az0)<0.15&&Math.abs(c.y-fy(i>>1))<0.1; if(!c.path.length&&!at)planTo(c,i,ax,az0);else if(!c.path.length&&at)c.lie=true; } }else{ if(c.lie){c.lie=false;c.next=1;} if(c.f<0.05&&!c.path.length&&c.act<0){ c.next-=dt; if(c.next<=0){ var rr=Math.random()<0.65?pickRoom():(c.x<0?0:1)+(c.y>1.5?0:2); if(Math.random()<0.7&&lvl(members[rr].h)>0.3&&ub[rr]>0){planTo(c,rr,ACT[rr].x,ACT[rr].z);c.goal=rr;} else{var sp=spot(rr);planTo(c,rr,sp.x,sp.z);c.goal=-1;} c.next=rnd(3,8); } } } c.f+=((c.lie?1:0)-c.f)*Math.min(1,dt*2.2);if(Math.abs((c.lie?1:0)-c.f)<0.01)c.f=c.lie?1:0; c.mv=false; if(c.path.length&&c.f<0.05){ var w=c.path[0],dx=w.x-c.x,dy=w.y-c.y,dz=w.z-c.z,d=Math.hypot(dx,dy,dz),stp=(h<1?2.3:h<2?1.7:1.2)*dt; if(d<=stp){c.x=w.x;c.y=w.y;c.z=w.z;c.path.shift();} else{c.x+=dx/d*stp;c.y+=dy/d*stp;c.z+=dz/d*stp;} if(Math.abs(dx)+Math.abs(dz)>0.01)c.yaw=angLerp(c.yaw,Math.atan2(dx,dz),Math.min(1,dt*8)); c.mv=true; } if(c.goal>=0&&!c.path.length&&c.act<0&&!slp){c.act=c.goal;c.goal=-1;c.actT=rnd(8,13);} if(c.act>=0){c.actT-=dt;if(c.actT<=0){c.act=-1;c.next=rnd(1,3);}else if(!c.mv)c.yaw=angLerp(c.yaw,ACT[c.act].yaw,Math.min(1,dt*6));} var sx=col?2.6:-2.6,sy=fy(i>>1)+0.64,f=c.f; c.g.position.set(c.x+(sx-c.x)*f,c.y+(sy-c.y)*f,c.z+(0.7-c.z)*f); c.g.rotation.y=angLerp(c.yaw,col?-Math.PI/2:Math.PI/2,f); c.bd.rotation.x=-Math.PI/2*f; var P=c.P; if(c.mv){ c.ph+=dt*(h<1?9:h<2?7:5);var sw=Math.sin(c.ph)*0.65; P.lL.rotation.x=sw;P.lR.rotation.x=-sw;P.aL.rotation.x=-sw*0.8;P.aR.rotation.x=sw*0.8; c.bd.position.y=Math.abs(Math.sin(c.ph))*0.03; }else{ var br=Math.sin(T*1.6+i)*0.04; P.lL.rotation.x*=0.8;P.lR.rotation.x*=0.8;P.aL.rotation.x=P.aL.rotation.x*0.8+br;P.aR.rotation.x=P.aR.rotation.x*0.8+br; c.bd.position.y=0;c.bd.rotation.z*=0.8; if(c.act>=0&&c.f<0.05)doAct(c,T,dt); } var bt=""; if(c.bt>0){bt=c.btxt;c.bt-=dt;} else if(c.lie)bt=(ub[i]===0&&!expired(i))?"😴":"⚠️"; else if(c.act>=0)bt=ACT[c.act].em; else if(h>=2&&ub[i]>0)bt="😪"; drawBub(c.bb,bt); var al=(h>=3&&ub[i]>0)||(ub[i]===0&&expired(i));if(al&&!pal[i])SND.alert();pal[i]=al; if(i===sel&&c.sa!==c.act){c.sa=c.act;info();} if(c.lie&&ub[i]===0&&!expired(i)){c.pt+=dt;if(c.pt>1.3){c.pt=0;emit("z",(col?1:-1)*(2.6+1.4*m.sc),fy(i>>1)+1.0,0.7,0.1,0.4,0,2.0,0.3,0.6);}} c.nm.sp.material.opacity=(i===sel)?1:0.75; rl[i]+=(lvl(h)*ub[i]-rl[i])*Math.min(1,dt*2.5); var L=rl[i],sleepMode=ub[i]===0; if(fl[i]>0){fl[i]-=dt;L*=(Math.floor(fl[i]*28)%2)?0.25:1;} lights[i].color.copy(sleepMode?night:amber); lights[i].intensity=sleepMode?0.5:L*2.6; glows[i].material.opacity=Math.min(1,L*0.9); bmats[i].color.setRGB(0.25+0.75*L,0.25+0.7*L,0.2+0.5*L); } for(var qs=0;qs<4;qs++){ sws[qs].r.rotation.x+=((ub[qs]>0?-0.32:0.32)-sws[qs].r.rotation.x)*Math.min(1,dt*18); sws[qs].led.color.setHex(ub[qs]>0?0xffc866:0x5a7aff); } var any=function(r){return chs.some(function(c){return c.act===r&&!c.mv;});}; if(any(1))tvM.color.setHSL((T*0.3)%1,0.6,0.35);else tvM.color.setHex(0x151a2a); if(any(2))lap.material.color.setHex(Math.sin(T*9)>0?0x9ad1ff:0x7fbfee);else lap.material.color.setHex(0x2a3550); if(any(3)){spkM.color.setHex(Math.sin(T*6)>0?0x8a96c4:0x444c66);beatT-=dt;if(beatT<=0){beatT=0.5;tone(110,0,0.14,"sine",0.06,60);}}else spkM.color.setHex(0x444c66); updP(dt); renderer.render(scene,camera); requestAnimationFrame(frame); }
