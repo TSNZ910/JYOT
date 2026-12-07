@@ -24,11 +24,12 @@ var sleepAt = [0, 0, 0, 0], force = [0, 0, 0, 0];
 var wk = ["07:00", "07:00", "07:00", "07:00"];
 var chatOpen = false;
 var chatTarget = 1;
+let chatUnsubscribe = null; // Chat listener ko band karne ke liye
 
 function el(id) { return document.getElementById(id); }
 function say(s) { el("toast").textContent = s; setTimeout(() => { if(el("toast").textContent === s) el("toast").textContent = ""; }, 4000); }
 
-// ================= END-TO-END ENCRYPTION =================
+// ================= END-TO-END ENCRYPTION (Ready for future) =================
 async function generateKeyPair() {
   const keyPair = await window.crypto.subtle.generateKey(
     { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
@@ -37,20 +38,6 @@ async function generateKeyPair() {
   const publicKeyJWK = await window.crypto.subtle.exportKey("jwk", keyPair.publicKey);
   const privateKeyJWK = await window.crypto.subtle.exportKey("jwk", keyPair.privateKey);
   return { publicKey: publicKeyJWK, privateKey: privateKeyJWK };
-}
-
-async function encryptMessage(text, receiverPublicKeyJWK) {
-  const publicKey = await window.crypto.subtle.importKey("jwk", receiverPublicKeyJWK, { name: "RSA-OAEP", hash: "SHA-256" }, true, ["encrypt"]);
-  const encodedText = new TextEncoder().encode(text);
-  const encryptedBuffer = await window.crypto.subtle.encrypt({ name: "RSA-OAEP" }, publicKey, encodedText);
-  return btoa(String.fromCharCode(...new Uint8Array(encryptedBuffer)));
-}
-
-async function decryptMessage(encryptedBase64) {
-  const privateKey = await window.crypto.subtle.importKey("jwk", myPrivateKey, { name: "RSA-OAEP", hash: "SHA-256" }, true, ["decrypt"]);
-  const encryptedBuffer = new Uint8Array(atob(encryptedBase64).split("").map(c => c.charCodeAt(0)));
-  const decryptedBuffer = await window.crypto.subtle.decrypt({ name: "RSA-OAEP" }, privateKey, encryptedBuffer);
-  return new TextDecoder().decode(decryptedBuffer);
 }
 
 // ================= AUTH & SETUP =================
@@ -62,13 +49,12 @@ auth.signInAnonymously().then(async (userCredential) => {
     myPublicKey = keys.publicKey;
     myPrivateKey = keys.privateKey;
   } else {
-    say("🔐 Generating encryption keys...");
+    say("🔐 Generating keys...");
     const keys = await generateKeyPair();
     myPublicKey = keys.publicKey;
     myPrivateKey = keys.privateKey;
     localStorage.setItem("jyot_keys_" + currentUserId, JSON.stringify(keys));
     await db.collection("users").doc(currentUserId).set({ publicKey: keys.publicKey, lastSeen: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
-    say("✅ Keys generated!");
   }
   checkSetup();
 }).catch((error) => { console.error("Auth Error:", error); say("⚠️ Login error."); });
@@ -114,7 +100,7 @@ function showSetupScreen() {
       familyData.push({
         name: el(`s-name-${i}`).value || `Person ${i+1}`,
         gender: el(`s-gender-${i}`).value,
-        age: "adult", // Default age to keep 3D logic working
+        age: "adult", 
         photo: null
       });
     }
@@ -131,34 +117,15 @@ function showMainApp() {
   el("setup-screen").style.display = "none";
   el("main-app").style.display = "block";
   init3DApp();
-  initChat();
 }
 
 el("reset-setup").onclick = function() {
   if(confirm("Reset family setup?")) { localStorage.removeItem("jyot_family_setup_" + currentUserId); location.reload(); }
 };
 
-// ================= CHAT LOGIC =================
-function initChat() {
-  db.collection("chats").where("participants", "array-contains", currentUserId)
-    .onSnapshot((snapshot) => {
-      snapshot.docChanges().forEach(async (change) => {
-        if (change.type === "added" || change.type === "modified") {
-          const chatData = change.doc.data();
-          const messages = chatData.messages || [];
-          for (let msg of messages) {
-            if (msg.senderId !== currentUserId && !msg.decrypted) {
-              try {
-                // Agar encrypted hai to decrypt karo, warna plain text dikhao
-                const text = msg.encryptedText ? await decryptMessage(msg.encryptedText) : msg.text;
-                msg.text = text; msg.decrypted = true;
-                if (chatOpen) addMessageToUI(msg);
-              } catch (e) { console.error("Decrypt error:", e); }
-            }
-          }
-        }
-      });
-    });
+// ================= FIXED CHAT LOGIC (Subcollections) =================
+function getChatId() {
+  return [currentUserId, "person_" + chatTarget].sort().join("_");
 }
 
 function openChat() {
@@ -174,61 +141,70 @@ function closeChat() {
   chatOpen = false;
   el("chat-backdrop").classList.remove("on");
   el("chat-sheet").classList.remove("on");
+  if (chatUnsubscribe) { chatUnsubscribe(); chatUnsubscribe = null; } // Listener band karo
 }
 
-async function loadChatHistory() {
-  const chatId = [currentUserId, "person_" + chatTarget].sort().join("_");
-  const chatDoc = await db.collection("chats").doc(chatId).get();
-  el("chat-messages").innerHTML = "";
-  if (chatDoc.exists) {
-    const messages = chatDoc.data().messages || [];
-    for (let msg of messages) {
-      if (msg.senderId === currentUserId) {
-        addMessageToUI({ text: msg.text, senderId: msg.senderId, timestamp: msg.timestamp });
-      } else {
-        try {
-          const text = msg.encryptedText ? await decryptMessage(msg.encryptedText) : msg.text;
-          addMessageToUI({ text: text, senderId: msg.senderId, timestamp: msg.timestamp });
-        } catch (e) { console.error(e); }
+function loadChatHistory() {
+  const chatId = getChatId();
+  el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Loading messages...</div>';
+  
+  // Purana listener band karo
+  if (chatUnsubscribe) chatUnsubscribe();
+
+  // Naya listener start karo (Real-time)
+  chatUnsubscribe = db.collection("chats").doc(chatId).collection("messages")
+    .orderBy("timestamp")
+    .onSnapshot((snapshot) => {
+      el("chat-messages").innerHTML = ""; 
+      
+      if (snapshot.empty) {
+        el("chat-messages").innerHTML = '<div style="text-align:center;color:var(--sub);padding:20px;">Koi message nahi. Shuruat karein! 👋</div>';
+        return;
       }
-    }
-  }
+
+      snapshot.forEach((doc) => {
+        const msg = doc.data();
+        addMessageToUI(msg);
+      });
+      
+      const msgsDiv = el("chat-messages");
+      msgsDiv.scrollTop = msgsDiv.scrollHeight;
+    }, (error) => {
+      console.error("Chat Listener Error:", error);
+      say("❌ Chat Error: " + error.message);
+    });
 }
 
 function addMessageToUI(msg) {
   const msgsDiv = el("chat-messages");
   const div = document.createElement("div");
   div.className = "jy-b " + (msg.senderId === currentUserId ? "me" : "them");
-  const time = new Date(msg.timestamp?.seconds * 1000 || Date.now()).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
-  div.innerHTML = (msg.text || "").replace(/</g, '&lt;') + `<span class="jy-t">${time}${msg.senderId === currentUserId ? ' ✓✓' : ''}</span>`;
+  
+  const time = msg.timestamp ? new Date(msg.timestamp.seconds * 1000).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : '...';
+  const tick = msg.senderId === currentUserId ? ' ✓✓' : '';
+  
+  div.innerHTML = (msg.text || "").replace(/</g, '&lt;') + `<span class="jy-t">${time}${tick}</span>`;
   msgsDiv.appendChild(div);
-  msgsDiv.scrollTop = msgsDiv.scrollHeight;
 }
 
 async function sendMessage() {
   const input = el("chat-input");
   const text = input.value.trim();
   if (!text) return;
+  
   input.value = "";
   say("Sending...");
 
   try {
-    // Testing ke liye: Agar receiver ka key nahi mila, to plain text save karo
-    // Production mein hum receiver ka public key mangenge
-    const chatId = [currentUserId, "person_" + chatTarget].sort().join("_");
-    const messageData = {
+    const chatId = getChatId();
+    
+    // Subcollection mein message save karna (100% stable)
+    await db.collection("chats").doc(chatId).collection("messages").add({
       senderId: currentUserId,
       text: text, 
-      encryptedText: null, // Abhi testing mode mein plain text
       timestamp: firebase.firestore.FieldValue.serverTimestamp()
-    };
+    });
     
-    await db.collection("chats").doc(chatId).set({
-      participants: [currentUserId, "person_" + chatTarget],
-      messages: firebase.firestore.FieldValue.arrayUnion(messageData)
-    }, { merge: true });
-    
-    addMessageToUI(messageData);
     say("Sent!");
   } catch (err) {
     console.error(err);
@@ -240,7 +216,8 @@ function quickSend(text) { el("chat-input").value = text; sendMessage(); }
 el("chat-input").addEventListener("keydown", function(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
 function openCall(type) { say("📞 " + (type==='video'?'Video':'Audio') + " call coming in Step 4!"); }
 
-// ================= 3D APP (POORA ORIGINAL CODE) =================
+
+// ================= 3D APP LOGIC =================
 function init3DApp() {
   if(!window.THREE){el("wrap").innerHTML='<p style="padding:20px;color:#f3e9d2">The 3D library did not load.</p>';return;}
 
